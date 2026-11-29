@@ -12,9 +12,16 @@
           // Initialize charts/trees immediately when their tab becomes visible
           if (panel.id === "tab-automated") renderAutomatedTree();
           if (panel.id === "tab-perf") {
-            initPerfChart();
-            initPerfPhasesChart();
-            initPerfHistoryChart();
+            const k6Panel = document.getElementById("perf-panel-k6");
+            const lhPanel = document.getElementById("perf-panel-lighthouse");
+            if (!k6Panel || !k6Panel.hidden) {
+              initPerfChart();
+              initPerfPhasesChart();
+              initPerfHistoryChart();
+            }
+            if (lhPanel && !lhPanel.hidden && typeof window.animateLighthouseGauge === "function") {
+              window.animateLighthouseGauge();
+            }
           }
 
           if (typeof anime !== "undefined" && !prefersReducedMotion) {
@@ -40,6 +47,7 @@
             const topLevelBlocks = Array.from(panel.children).filter(
               (el) =>
                 !el.classList.contains("hidden") &&
+                !el.hidden &&
                 el.tagName !== "SCRIPT" &&
                 el.tagName !== "STYLE",
             );
@@ -3477,4 +3485,510 @@
           requestAnimationFrame(animate);
         }
         animate();
+      })();
+
+      // ==================== Performance Sub-Tabs & Lighthouse Interactivity ====================
+      (function () {
+        const reducedMotionQuery =
+          window.matchMedia &&
+          window.matchMedia("(prefers-reduced-motion: reduce)");
+
+        function isReducedMotion() {
+          return Boolean(reducedMotionQuery && reducedMotionQuery.matches);
+        }
+
+        function getScoreColor(score) {
+          if (score === null || score === undefined || !Number.isFinite(Number(score))) {
+            return "#7F8C8D";
+          }
+          const n = Number(score);
+          if (n >= 90) return "#2ECC71";
+          if (n >= 50) return "#F39C12";
+          return "#E74C3C";
+        }
+
+        function formatLhMs(val) {
+          if (val === null || val === undefined || !Number.isFinite(Number(val))) {
+            return "N/A";
+          }
+          return `${Number(val)} ms`;
+        }
+
+        function getLhMetricTier(metric, value) {
+          if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+            return { key: "na", label: "N/A", className: "lh-status-na" };
+          }
+          const n = Number(value);
+          let key = "good";
+          if (metric === "lcpMs") {
+            key = n <= 2500 ? "good" : n <= 4000 ? "warn" : "poor";
+          } else if (metric === "fcpMs") {
+            key = n <= 1800 ? "good" : n <= 3000 ? "warn" : "poor";
+          } else if (metric === "cls") {
+            key = n <= 0.1 ? "good" : n <= 0.25 ? "warn" : "poor";
+          } else if (metric === "ttfbMs") {
+            key = n <= 800 ? "good" : n <= 1800 ? "warn" : "poor";
+          } else if (metric === "inpMs") {
+            key = n <= 200 ? "good" : n <= 500 ? "warn" : "poor";
+          } else if (metric === "tbtMs") {
+            key = n <= 200 ? "good" : n <= 600 ? "warn" : "poor";
+          }
+          if (key === "good") return { key: "good", label: "Good", className: "lh-status-good" };
+          if (key === "warn") return { key: "warn", label: "Needs Improvement", className: "lh-status-warn" };
+          return { key: "poor", label: "Poor", className: "lh-status-poor" };
+        }
+
+        function updateLhCardTier(cardId, metric, value) {
+          const card = document.getElementById(cardId);
+          if (!card) return;
+          const tier = getLhMetricTier(metric, value);
+          card.setAttribute("data-status", tier.key);
+          const pill = card.querySelector(".lh-status-pill");
+          if (pill) {
+            pill.classList.remove("lh-status-good", "lh-status-warn", "lh-status-poor", "lh-status-na");
+            pill.classList.add(tier.className);
+            pill.textContent = tier.label;
+          }
+        }
+
+        function formatLhCls(val) {
+          if (val === null || val === undefined || !Number.isFinite(Number(val))) {
+            return "N/A";
+          }
+          return Number(val).toFixed(3);
+        }
+
+        function formatLhFormFactor(ff) {
+          if (!ff || typeof ff !== "string") return "Unknown";
+          return ff.charAt(0).toUpperCase() + ff.slice(1).toLowerCase();
+        }
+
+        function formatThresholdActual(metric, val) {
+          if (val === null || val === undefined || !Number.isFinite(Number(val))) {
+            return "N/A";
+          }
+          if (metric === "cls") return Number(val).toFixed(3);
+          if (metric === "performanceScore") return String(Math.round(Number(val)));
+          return formatLhMs(val);
+        }
+
+        function animateLighthouseGauge(scoreOverride) {
+          const gauge = document.getElementById("lhScoreGauge");
+          if (!gauge) return;
+
+          const rAttr = parseFloat(gauge.getAttribute("r"));
+          const radius = Number.isFinite(rAttr) && rAttr > 0 ? rAttr : 54;
+          const dashAttr = parseFloat(gauge.getAttribute("stroke-dasharray"));
+          const circumference =
+            Number.isFinite(dashAttr) && dashAttr > 0
+              ? dashAttr
+              : 2 * Math.PI * radius;
+
+          let score = scoreOverride;
+          if (score === undefined) {
+            const attrScore = gauge.getAttribute("data-score");
+            if (attrScore !== null && attrScore !== "") {
+              const parsed = Number(attrScore);
+              score = Number.isFinite(parsed) ? parsed : null;
+            } else if (
+              typeof lighthouseData !== "undefined" &&
+              lighthouseData &&
+              Array.isArray(lighthouseData.runs) &&
+              lighthouseData.runs.length > 0
+            ) {
+              score = lighthouseData.runs[0].performanceScore;
+            } else {
+              const valEl = document.getElementById("lhScoreValue");
+              const parsed = valEl ? Number(valEl.textContent) : NaN;
+              score = Number.isFinite(parsed) ? parsed : null;
+            }
+          }
+
+          gauge.setAttribute("stroke-dasharray", circumference.toFixed(2));
+          const color = getScoreColor(score);
+          gauge.style.stroke = color;
+
+          if (score === null || score === undefined || !Number.isFinite(Number(score))) {
+            gauge.removeAttribute("data-score");
+            gauge.setAttribute("stroke-dashoffset", circumference.toFixed(2));
+            gauge.style.strokeDashoffset = circumference.toFixed(2);
+            return;
+          }
+
+          const clamped = Math.max(0, Math.min(100, Number(score)));
+          const targetOffset = circumference * (1 - clamped / 100);
+          gauge.setAttribute("data-score", String(clamped));
+
+          if (isReducedMotion() || typeof anime === "undefined") {
+            gauge.setAttribute("stroke-dashoffset", targetOffset.toFixed(2));
+            gauge.style.strokeDashoffset = targetOffset.toFixed(2);
+            return;
+          }
+
+          anime.remove(gauge);
+          anime({
+            targets: gauge,
+            strokeDashoffset: [circumference, targetOffset],
+            duration: 750,
+            easing: "easeOutCubic",
+          });
+        }
+
+        window.animateLighthouseGauge = animateLighthouseGauge;
+
+        function renderRunThresholds(container, run) {
+          if (!container) return;
+          while (container.firstChild) {
+            container.firstChild.remove();
+          }
+
+          let hasAlerts = false;
+
+          if (run.runtimeError) {
+            hasAlerts = true;
+            const errBox = document.createElement("div");
+            errBox.className = "lh-alert lh-alert-error";
+            errBox.setAttribute("role", "alert");
+
+            const codeEl = document.createElement("strong");
+            codeEl.className = "font-mono";
+            codeEl.textContent = `[${run.runtimeError.code || "RUNTIME_ERROR"}]`;
+
+            const msgEl = document.createElement("span");
+            msgEl.textContent = run.runtimeError.message || "Lighthouse runtime error";
+
+            errBox.appendChild(codeEl);
+            errBox.appendChild(msgEl);
+            container.appendChild(errBox);
+          }
+
+          const results = Array.isArray(run.thresholdResults)
+            ? run.thresholdResults
+            : [];
+          const actionable = results.filter(
+            (r) => r && (r.severity === "failed" || r.severity === "warning"),
+          );
+
+          actionable.forEach((item) => {
+            hasAlerts = true;
+            const isFailed = item.severity === "failed" || item.passed === false;
+            const alertBox = document.createElement("div");
+            alertBox.className = isFailed
+              ? "lh-alert lh-alert-error"
+              : "lh-alert lh-alert-warning";
+
+            const metricEl = document.createElement("strong");
+            metricEl.className = "font-mono";
+            metricEl.textContent = String(item.metric);
+
+            const detailEl = document.createElement("span");
+            const actualStr = formatThresholdActual(item.metric, item.actual);
+            const limitStr = formatThresholdActual(item.metric, item.limit);
+            detailEl.textContent = isFailed
+              ? `Actual ${actualStr} violated threshold ${limitStr} (FAILED)`
+              : `Actual ${actualStr} — Needs Improvement (good target: ${limitStr})`;
+
+            alertBox.appendChild(metricEl);
+            alertBox.appendChild(detailEl);
+            container.appendChild(alertBox);
+          });
+
+          if (!hasAlerts) {
+            const passBox = document.createElement("div");
+            passBox.className = "lh-alert lh-alert-pass";
+            passBox.textContent = "All evaluated Lighthouse thresholds passed.";
+            container.appendChild(passBox);
+          }
+        }
+
+        function selectLighthouseRun(index) {
+          if (
+            typeof lighthouseData === "undefined" ||
+            !lighthouseData ||
+            !Array.isArray(lighthouseData.runs)
+          ) {
+            return;
+          }
+          const run = lighthouseData.runs[index];
+          if (!run) return;
+
+          const lhPanel = document.getElementById("perf-panel-lighthouse");
+          if (lhPanel) {
+            const rows = Array.from(lhPanel.querySelectorAll(".lh-run-row"));
+            rows.forEach((row, idx) => {
+              const rowIdxAttr =
+                row.getAttribute("data-lh-run-index") ??
+                row.getAttribute("data-run-index");
+              const rowIdx = rowIdxAttr !== null ? Number(rowIdxAttr) : idx;
+              const isSelected = rowIdx === index;
+              row.classList.toggle("selected", isSelected);
+              if (row.tagName === "BUTTON") {
+                row.setAttribute("aria-pressed", isSelected ? "true" : "false");
+              } else {
+                if (isSelected) {
+                  row.setAttribute("aria-current", "true");
+                } else {
+                  row.removeAttribute("aria-current");
+                }
+                const btn = row.querySelector(".lh-run-select-btn");
+                if (btn) {
+                  btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+                }
+              }
+            });
+          }
+
+          const scoreEl = document.getElementById("lhScoreValue");
+          if (scoreEl) {
+            scoreEl.textContent =
+              run.performanceScore !== null && run.performanceScore !== undefined
+                ? String(run.performanceScore)
+                : "N/A";
+          }
+
+          const urlEl = document.getElementById("lhSelectedUrl");
+          if (urlEl) {
+            const urlText = run.url || "unknown";
+            urlEl.textContent = urlText;
+            urlEl.setAttribute("title", urlText);
+          }
+
+          const ffEl = document.getElementById("lhSelectedFormFactor");
+          if (ffEl) {
+            ffEl.textContent = formatLhFormFactor(run.formFactor);
+          }
+
+          const statusEl = document.getElementById("lhSelectedStatus");
+          if (statusEl) {
+            const hasWarning =
+              Array.isArray(run.thresholdResults) &&
+              run.thresholdResults.some((r) => r && r.severity === "warning");
+
+            statusEl.classList.remove(
+              "lh-status-good",
+              "lh-status-warn",
+              "lh-status-poor",
+              "lh-status-na",
+            );
+
+            if (run.runtimeError) {
+              statusEl.textContent = "RUNTIME ERROR";
+              statusEl.classList.add("lh-status-poor");
+            } else if (run.status === "failed") {
+              statusEl.textContent = "FAILED";
+              statusEl.classList.add("lh-status-poor");
+            } else if (hasWarning) {
+              statusEl.textContent = "NEEDS IMPROVEMENT";
+              statusEl.classList.add("lh-status-warn");
+            } else if (run.status === "passed") {
+              statusEl.textContent = "PASSED";
+              statusEl.classList.add("lh-status-good");
+            } else {
+              statusEl.textContent = String(run.status || "N/A").toUpperCase();
+              statusEl.classList.add("lh-status-na");
+            }
+          }
+
+          const metrics = run.metrics || {};
+          const resp = metrics.responsiveness || { metric: "TBT", valueMs: null };
+
+          const lcpEl = document.getElementById("lhValLcp");
+          if (lcpEl) lcpEl.textContent = formatLhMs(metrics.lcpMs);
+          updateLhCardTier("lhCardLcp", "lcpMs", metrics.lcpMs);
+
+          const clsEl = document.getElementById("lhValCls");
+          if (clsEl) clsEl.textContent = formatLhCls(metrics.cls);
+          updateLhCardTier("lhCardCls", "cls", metrics.cls);
+
+          const respValEl = document.getElementById("lhValResp");
+          if (respValEl) respValEl.textContent = formatLhMs(resp.valueMs);
+          const isInp = resp.metric === "INP";
+          updateLhCardTier("lhCardResp", isInp ? "inpMs" : "tbtMs", resp.valueMs);
+
+          const respLabelEl = document.getElementById("lhLabelResp");
+          if (respLabelEl) {
+            respLabelEl.textContent = isInp ? "INP" : "TBT (Lab)";
+          }
+          const respCard = document.getElementById("lhCardResp");
+          if (respCard) {
+            const subEl = respCard.querySelector("p");
+            if (subEl) {
+              subEl.textContent = isInp
+                ? "Interaction to Next Paint (Field)"
+                : "Total Blocking Time (Synthetic Lab)";
+            }
+          }
+
+          const fcpEl = document.getElementById("lhValFcp");
+          if (fcpEl) fcpEl.textContent = formatLhMs(metrics.fcpMs);
+          updateLhCardTier("lhCardFcp", "fcpMs", metrics.fcpMs);
+
+          const ttfbEl = document.getElementById("lhValTtfb");
+          if (ttfbEl) ttfbEl.textContent = formatLhMs(metrics.ttfbMs);
+          updateLhCardTier("lhCardTtfb", "ttfbMs", metrics.ttfbMs);
+
+          const thresholdsEl = document.getElementById("lhRunThresholds");
+          renderRunThresholds(thresholdsEl, run);
+
+          animateLighthouseGauge(run.performanceScore);
+        }
+
+        // Performance Sub-Tab Navigation (#perfSubtabNav)
+        const perfSubtabNav = document.getElementById("perfSubtabNav");
+        if (perfSubtabNav) {
+          function getVisibleSubtabs() {
+            return Array.from(
+              perfSubtabNav.querySelectorAll("button[role='tab']"),
+            ).filter((b) => !b.hidden && !b.classList.contains("hidden"));
+          }
+
+          function activatePerfSubtab(btn, moveFocus) {
+            if (!btn || btn.hidden) return;
+            const target = btn.getAttribute("data-perf-subtab");
+            if (!target) return;
+
+            const allBtns = Array.from(
+              perfSubtabNav.querySelectorAll("button[role='tab']"),
+            );
+            allBtns.forEach((b) => {
+              const isActive = b === btn;
+              b.classList.toggle("active", isActive);
+              b.setAttribute("aria-selected", isActive ? "true" : "false");
+              b.setAttribute("tabindex", isActive ? "0" : "-1");
+            });
+
+            const k6Panel = document.getElementById("perf-panel-k6");
+            const lhPanel = document.getElementById("perf-panel-lighthouse");
+
+            if (k6Panel) {
+              const showK6 = target === "k6";
+              k6Panel.hidden = !showK6;
+              k6Panel.classList.toggle("active", showK6);
+              if (showK6) {
+                k6Panel.style.opacity = "";
+                k6Panel.style.transform = "";
+                if (typeof initPerfChart === "function") initPerfChart();
+                if (typeof initPerfPhasesChart === "function") initPerfPhasesChart();
+                if (typeof initPerfHistoryChart === "function") initPerfHistoryChart();
+              }
+            }
+
+            if (lhPanel) {
+              const showLh = target === "lighthouse";
+              lhPanel.hidden = !showLh;
+              lhPanel.classList.toggle("active", showLh);
+              if (showLh) {
+                lhPanel.style.opacity = "";
+                lhPanel.style.transform = "";
+                animateLighthouseGauge();
+              }
+            }
+
+            if (moveFocus) btn.focus();
+          }
+
+          // Initialize roving tabindex on visible sub-tab buttons
+          const initialBtns = getVisibleSubtabs();
+          initialBtns.forEach((b) => {
+            const selected = b.getAttribute("aria-selected") === "true";
+            b.setAttribute("tabindex", selected ? "0" : "-1");
+          });
+
+          perfSubtabNav.addEventListener("click", (e) => {
+            const btn = e.target.closest("button[data-perf-subtab]");
+            if (btn) activatePerfSubtab(btn, false);
+          });
+
+          perfSubtabNav.addEventListener("keydown", (e) => {
+            const tabs = getVisibleSubtabs();
+            if (tabs.length === 0) return;
+            const currentIndex = tabs.indexOf(document.activeElement);
+            if (currentIndex === -1) return;
+
+            let nextIndex = -1;
+            if (e.key === "ArrowRight") {
+              nextIndex = (currentIndex + 1) % tabs.length;
+            } else if (e.key === "ArrowLeft") {
+              nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+            } else if (e.key === "Home") {
+              nextIndex = 0;
+            } else if (e.key === "End") {
+              nextIndex = tabs.length - 1;
+            }
+
+            if (nextIndex !== -1) {
+              e.preventDefault();
+              activatePerfSubtab(tabs[nextIndex], true);
+            }
+          });
+        }
+
+        // Lighthouse Multi-Run Table Row Selection
+        const lhPanel = document.getElementById("perf-panel-lighthouse");
+        if (lhPanel) {
+          function handleRunRowActivation(row) {
+            const attrIdx =
+              row.getAttribute("data-lh-run-index") ??
+              row.getAttribute("data-run-index");
+            let idx = attrIdx !== null ? Number(attrIdx) : -1;
+            if (!Number.isInteger(idx) || idx < 0) {
+              const allRows = Array.from(lhPanel.querySelectorAll(".lh-run-row"));
+              idx = allRows.indexOf(row);
+            }
+            if (idx >= 0) {
+              selectLighthouseRun(idx);
+            }
+          }
+
+          lhPanel.addEventListener("click", (e) => {
+            const row = e.target.closest(".lh-run-row");
+            if (row) handleRunRowActivation(row);
+          });
+
+          lhPanel.addEventListener("keydown", (e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            const row = e.target.closest(".lh-run-row");
+            if (row) {
+              e.preventDefault();
+              handleRunRowActivation(row);
+            }
+          });
+
+          // Lighthouse Run Chips Filter (All / Failed / Passed)
+          let activeLhFilter = "all";
+          const lhVisibleCountEl = document.getElementById("lhVisibleCount");
+
+          function applyLhRunFilters() {
+            const chips = Array.from(lhPanel.querySelectorAll(".lh-run-chip"));
+            let visible = 0;
+
+            chips.forEach((chip) => {
+              const status = chip.getAttribute("data-lh-status") || "";
+              const show = activeLhFilter === "all" || status === activeLhFilter;
+              chip.hidden = !show;
+              if (show) visible += 1;
+            });
+
+            if (lhVisibleCountEl) {
+              lhVisibleCountEl.textContent = `Showing ${visible} of ${chips.length}`;
+            }
+          }
+
+          lhPanel.addEventListener("click", (e) => {
+            const filterBtn = e.target.closest(".lh-filter-btn");
+            if (!filterBtn) return;
+            const nextFilter = filterBtn.getAttribute("data-lh-filter");
+            if (!nextFilter) return;
+            activeLhFilter = nextFilter;
+
+            const allFilterBtns = Array.from(lhPanel.querySelectorAll(".lh-filter-btn"));
+            allFilterBtns.forEach((btn) => {
+              const isActive = btn === filterBtn;
+              btn.classList.toggle("active", isActive);
+              btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+            });
+
+            applyLhRunFilters();
+          });
+        }
       })();
