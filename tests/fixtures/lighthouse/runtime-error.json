@@ -1,0 +1,20 @@
+{
+  "lighthouseVersion": "12.0.0",
+  "requestedUrl": "https://example.com/broken",
+  "fetchTime": "2026-11-22T10:15:00.000Z",
+  "configSettings": {
+    "formFactor": "mobile"
+  },
+  "runtimeError": {
+    "code": "PROTOCOL_TIMEOUT",
+    "message": "Waiting for DevTools protocol response has exceeded the allotted time."
+  },
+  "categories": {
+    "performance": {
+      "id": "performance",
+      "title": "Performance",
+      "score": null
+    }
+  },
+  "audits": {}
+}

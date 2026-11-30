@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync, readFileSync, copyFileSync } from 'fs';
 import { join } from 'path';
 import * as http from 'http';
 import { program, buildReport, createProgram, formatServerUrl } from '../../src/cli/index';
@@ -10,13 +10,34 @@ import { program, buildReport, createProgram, formatServerUrl } from '../../src/
 // 20+ fs functions is to prepare a temporary directory.
 
 const FIXTURES_DIR = join(__dirname, '../fixtures/demo-output');
+const LH_FIXTURES_DIR = join(__dirname, '../fixtures/lighthouse');
+
+const MINIMAL_PLAYWRIGHT_JSON = JSON.stringify({
+  suites: [
+    {
+      title: 'Smoke Suite',
+      specs: [
+        {
+          title: 'loads home page',
+          tests: [
+            {
+              results: [{ status: 'passed', duration: 120 }],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+  stats: { expected: 1, unexpected: 0, skipped: 0, flaky: 0, duration: 120 },
+});
 
 describe('CLI - index.ts', () => {
   const tempDir = join(__dirname, 'temp-cli-test-dir');
 
   beforeEach(() => {
-    // Suppress console.log output during tests to avoid noise
+    // Suppress console output during tests to avoid noise
     spyOn(console, 'log').mockImplementation(() => {});
+    spyOn(console, 'warn').mockImplementation(() => {});
     spyOn(console, 'error').mockImplementation(() => {});
 
     if (!existsSync(tempDir)) {
@@ -261,6 +282,230 @@ describe('CLI - index.ts', () => {
     test('should format domain names and custom hosts', () => {
       expect(formatServerUrl('localhost', 8080)).toBe('http://localhost:8080');
       expect(formatServerUrl('192.168.1.10', 9000)).toBe('http://192.168.1.10:9000');
+    });
+  });
+
+  describe('buildReport - Lighthouse integration', () => {
+    const createMinimalInput = (dirName: string): string => {
+      const inputDir = join(tempDir, dirName);
+      mkdirSync(inputDir, { recursive: true });
+      writeFileSync(join(inputDir, 'playwright-results.json'), MINIMAL_PLAYWRIGHT_JSON);
+      return inputDir;
+    };
+
+    test('should auto-discover, merge, and deduplicate lighthouse-results.json, lighthouse-*.json, and lighthouse/*.json', async () => {
+      const inputDir = createMinimalInput('lh-autodiscover-in');
+      const outputDir = join(tempDir, 'lh-autodiscover-out');
+      const lhSubDir = join(inputDir, 'lighthouse');
+      mkdirSync(lhSubDir, { recursive: true });
+
+      // 1. lighthouse-results.json (also matches lighthouse-*.json — must be deduplicated)
+      copyFileSync(join(LH_FIXTURES_DIR, 'desktop-pass.json'), join(inputDir, 'lighthouse-results.json'));
+      // 2. top-level lighthouse-*.json
+      copyFileSync(join(LH_FIXTURES_DIR, 'mobile-poor.json'), join(inputDir, 'lighthouse-mobile.json'));
+      // 3. lighthouse/*.json
+      copyFileSync(join(LH_FIXTURES_DIR, 'inp-crux.json'), join(lhSubDir, 'dashboard.json'));
+      // 4. invalid JSON in auto-discovered file should warn and skip without crashing
+      writeFileSync(join(lhSubDir, 'broken.json'), '{not valid json');
+
+      const html = await buildReport(inputDir, outputDir, true);
+
+      expect(html).toContain('https://example.com/');
+      expect(html).toContain('https://example.com/checkout?step=1');
+      expect(html).toContain('https://example.com/dashboard');
+
+      const history = JSON.parse(readFileSync(join(outputDir, '.grimoir-history.json'), 'utf-8'));
+      expect(history.runs).toHaveLength(1);
+      // 3 unique runs (not 4 — lighthouse-results.json must not be double-counted)
+      // Scores: 96, 42, 82 => avg = 73.33, worst = 42
+      expect(history.runs[0].lighthouse).toEqual({
+        avgScore: 73.33,
+        worstScore: 42,
+        runCount: 3,
+      });
+    });
+
+    test('should support --lighthouse override for a single file (object or array) and ignore --input Lighthouse files', async () => {
+      const inputDir = createMinimalInput('lh-override-file-in');
+      const outputDir = join(tempDir, 'lh-override-file-out');
+      // Place a poor run in inputDir that should be ignored when --lighthouse is given
+      copyFileSync(join(LH_FIXTURES_DIR, 'mobile-poor.json'), join(inputDir, 'lighthouse-results.json'));
+
+      const desktopLhr = JSON.parse(readFileSync(join(LH_FIXTURES_DIR, 'desktop-pass.json'), 'utf-8'));
+      const inpLhr = JSON.parse(readFileSync(join(LH_FIXTURES_DIR, 'inp-crux.json'), 'utf-8'));
+
+      // Single LHR object file
+      const singleFile = join(tempDir, 'custom-lh-single.json');
+      writeFileSync(singleFile, JSON.stringify(desktopLhr));
+
+      const htmlSingle = await buildReport(inputDir, outputDir, true, { lighthousePath: singleFile });
+      expect(htmlSingle).toContain('https://example.com/');
+      expect(htmlSingle).not.toContain('https://example.com/checkout?step=1');
+
+      const historySingle = JSON.parse(readFileSync(join(outputDir, '.grimoir-history.json'), 'utf-8'));
+      expect(historySingle.runs[0].lighthouse).toEqual({
+        avgScore: 96,
+        worstScore: 96,
+        runCount: 1,
+      });
+
+      // Array of LHR objects in a single file
+      const arrayFile = join(tempDir, 'custom-lh-array.json');
+      writeFileSync(arrayFile, JSON.stringify([desktopLhr, inpLhr]));
+
+      const outputDirArr = join(tempDir, 'lh-override-arr-out');
+      const htmlArr = await buildReport(inputDir, outputDirArr, true, { lighthousePath: arrayFile });
+      expect(htmlArr).toContain('https://example.com/');
+      expect(htmlArr).toContain('https://example.com/dashboard');
+      expect(htmlArr).not.toContain('https://example.com/checkout?step=1');
+
+      const historyArr = JSON.parse(readFileSync(join(outputDirArr, '.grimoir-history.json'), 'utf-8'));
+      expect(historyArr.runs[0].lighthouse).toEqual({
+        avgScore: 89,
+        worstScore: 82,
+        runCount: 2,
+      });
+    });
+
+    test('should support --lighthouse override for a directory and skip non-LHR metadata JSONs', async () => {
+      const inputDir = createMinimalInput('lh-override-dir-in');
+      const outputDir = join(tempDir, 'lh-override-dir-out');
+      const lhciDir = join(tempDir, '.lighthouseci');
+      mkdirSync(lhciDir, { recursive: true });
+
+      copyFileSync(join(LH_FIXTURES_DIR, 'desktop-pass.json'), join(lhciDir, 'lhr-1.json'));
+      copyFileSync(join(LH_FIXTURES_DIR, 'inp-crux.json'), join(lhciDir, 'lhr-2.json'));
+      // Non-LHR Lighthouse CI metadata files that must be skipped with a warning
+      writeFileSync(join(lhciDir, 'flags-0.json'), JSON.stringify({ chromeFlags: ['--headless'] }));
+      writeFileSync(join(lhciDir, 'links.json'), JSON.stringify({ 'https://example.com/': 'https://lhci.example/1' }));
+      writeFileSync(
+        join(lhciDir, 'manifest.json'),
+        JSON.stringify([{ url: 'https://example.com/', isRepresentativeRun: true }])
+      );
+
+      const html = await buildReport(inputDir, outputDir, true, { lighthousePath: lhciDir });
+      expect(html).toContain('https://example.com/');
+      expect(html).toContain('https://example.com/dashboard');
+
+      const history = JSON.parse(readFileSync(join(outputDir, '.grimoir-history.json'), 'utf-8'));
+      expect(history.runs[0].lighthouse).toEqual({
+        avgScore: 89,
+        worstScore: 82,
+        runCount: 2,
+      });
+    });
+
+    test('should apply custom --lh-thresholds and forward CLI flags via generate command', async () => {
+      const inputDir = createMinimalInput('lh-thresholds-in');
+      const outputDir = join(tempDir, 'lh-thresholds-out');
+      const lhFile = join(LH_FIXTURES_DIR, 'desktop-pass.json'); // score 96
+      const thresholdsFile = join(tempDir, 'lh-thresholds.json');
+      // Set stricter performanceScore threshold (99) so the 96 run fails
+      writeFileSync(thresholdsFile, JSON.stringify({ performanceScore: 99 }));
+
+      const cliProg = createProgram();
+      await cliProg.parseAsync([
+        'node',
+        'grimoir',
+        'generate',
+        '-i',
+        inputDir,
+        '-o',
+        outputDir,
+        '--no-serve',
+        '--lighthouse',
+        lhFile,
+        '--lh-thresholds',
+        thresholdsFile,
+      ]);
+
+      const html = readFileSync(join(outputDir, 'index.html'), 'utf-8');
+      expect(html).toContain('"metric":"performanceScore","actual":96,"limit":99,"passed":false,"severity":"failed"');
+      expect(html).toContain('"failedRuns":1');
+    });
+
+    test('should fail fast when explicit --lighthouse or --lh-thresholds path is missing or invalid JSON', async () => {
+      const inputDir = createMinimalInput('lh-failfast-in');
+      const outputDir = join(tempDir, 'lh-failfast-out');
+
+      // Missing --lighthouse path
+      await expect(
+        buildReport(inputDir, outputDir, false, { lighthousePath: join(tempDir, 'does-not-exist.json') })
+      ).rejects.toThrow(/not found/i);
+
+      // Invalid JSON in explicit --lighthouse file
+      const badLhFile = join(tempDir, 'bad-lh.json');
+      writeFileSync(badLhFile, '{ invalid json');
+      await expect(
+        buildReport(inputDir, outputDir, false, { lighthousePath: badLhFile })
+      ).rejects.toThrow(/Invalid JSON/i);
+
+      // Invalid JSON inside explicit --lighthouse directory
+      const badLhDir = join(tempDir, 'bad-lh-dir');
+      mkdirSync(badLhDir, { recursive: true });
+      writeFileSync(join(badLhDir, 'corrupt.json'), '<<<');
+      await expect(
+        buildReport(inputDir, outputDir, false, { lighthousePath: badLhDir })
+      ).rejects.toThrow(/Invalid JSON/i);
+
+      // Missing --lh-thresholds path
+      await expect(
+        buildReport(inputDir, outputDir, false, { lhThresholdsPath: join(tempDir, 'missing-thresholds.json') })
+      ).rejects.toThrow(/not found/i);
+
+      // Invalid JSON in --lh-thresholds
+      const badThresholds = join(tempDir, 'bad-thresholds.json');
+      writeFileSync(badThresholds, '{ nope');
+      await expect(
+        buildReport(inputDir, outputDir, false, { lhThresholdsPath: badThresholds })
+      ).rejects.toThrow(/Invalid JSON/i);
+
+      // Non-object JSON in --lh-thresholds (e.g. array)
+      const arrayThresholds = join(tempDir, 'array-thresholds.json');
+      writeFileSync(arrayThresholds, '[1, 2, 3]');
+      await expect(
+        buildReport(inputDir, outputDir, false, { lhThresholdsPath: arrayThresholds })
+      ).rejects.toThrow(/JSON object/i);
+    });
+
+    test('should preserve backward compatibility with existing .grimoir-history.json entries without lighthouse', async () => {
+      const inputDir = createMinimalInput('lh-history-in');
+      const outputDir = join(tempDir, 'lh-history-out');
+      mkdirSync(outputDir, { recursive: true });
+
+      const legacyRun = {
+        date: '2025-01-01T00:00:00.000Z',
+        total: 10,
+        passed: 10,
+        failed: 0,
+        skipped: 0,
+        duration: 500,
+      };
+      writeFileSync(
+        join(outputDir, '.grimoir-history.json'),
+        JSON.stringify({ runs: [legacyRun], tests: {} })
+      );
+
+      // Run 1: without Lighthouse -> legacy entry preserved, new entry has no lighthouse field
+      await buildReport(inputDir, outputDir, false);
+      const historyAfterNoLh = JSON.parse(readFileSync(join(outputDir, '.grimoir-history.json'), 'utf-8'));
+      expect(historyAfterNoLh.runs).toHaveLength(2);
+      expect(historyAfterNoLh.runs[0]).toEqual(legacyRun);
+      expect(historyAfterNoLh.runs[1].lighthouse).toBeUndefined();
+
+      // Run 2: with Lighthouse -> previous entries preserved, new entry records lighthouse summary
+      await buildReport(inputDir, outputDir, false, {
+        lighthousePath: join(LH_FIXTURES_DIR, 'desktop-pass.json'),
+      });
+      const historyAfterLh = JSON.parse(readFileSync(join(outputDir, '.grimoir-history.json'), 'utf-8'));
+      expect(historyAfterLh.runs).toHaveLength(3);
+      expect(historyAfterLh.runs[0]).toEqual(legacyRun);
+      expect(historyAfterLh.runs[1].lighthouse).toBeUndefined();
+      expect(historyAfterLh.runs[2].lighthouse).toEqual({
+        avgScore: 96,
+        worstScore: 96,
+        runCount: 1,
+      });
     });
   });
 });

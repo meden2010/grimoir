@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 
 import { Command } from 'commander';
-import { readFileSync, mkdirSync, watch, existsSync, rmSync, realpathSync, promises as fsPromises } from 'fs';
+import { readFileSync, mkdirSync, watch, existsSync, rmSync, realpathSync, readdirSync, statSync, promises as fsPromises } from 'fs';
 import { join, basename, resolve, parse } from 'path';
 import { createServer, IncomingMessage, ServerResponse } from 'http';
 import { spawn } from 'child_process';
 import { parsePlaywright, PlaywrightReport, PlaywrightSuite } from '../parsers/playwright.parser';
 import { parseK6, K6Report } from '../parsers/k6.parser';
+import { parseLighthouse, LighthouseReport, LighthouseThresholdsConfig } from '../parsers/lighthouse.parser';
 import { generateHTML } from '../report/template';
 import { truncateString } from '../utils/string.util';
 import { Logger } from '../utils/logger.util';
@@ -23,6 +24,11 @@ export interface HistoricalRun {
     avgLatencyMs: number | null;
     errorRatePercent: number | null;
     throughputRps: number | null;
+  };
+  lighthouse?: {
+    avgScore: number | null;
+    worstScore: number | null;
+    runCount: number;
   };
 }
 
@@ -53,6 +59,13 @@ interface GenerateOptions {
   watch: boolean;
   clean?: boolean;
   host: string;
+  lighthouse?: string;
+  lhThresholds?: string;
+}
+
+export interface BuildReportOptions {
+  lighthousePath?: string;
+  lhThresholdsPath?: string;
 }
 
 interface CleanOptions {
@@ -81,7 +94,190 @@ export const cleanOutput = (outputPath: string): void => {
   }
 };
 
-export const buildReport = async (inputPath: string, outputPath: string, clean: boolean = false): Promise<string> => {
+const isLikelyLhrObject = (value: unknown): boolean => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  return (
+    'lighthouseVersion' in obj ||
+    'categories' in obj ||
+    'audits' in obj ||
+    'runtimeError' in obj
+  );
+};
+
+const loadLighthouseThresholds = (thresholdsPath?: string): LighthouseThresholdsConfig | undefined => {
+  if (!thresholdsPath) {
+    return undefined;
+  }
+
+  if (!existsSync(thresholdsPath) || !statSync(thresholdsPath).isFile()) {
+    throw new Error(`Lighthouse thresholds file not found: ${thresholdsPath}`);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(thresholdsPath, 'utf-8'));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid JSON in Lighthouse thresholds file (${thresholdsPath}): ${message}`);
+  }
+
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Lighthouse thresholds file must contain a JSON object: ${thresholdsPath}`);
+  }
+
+  return parsed as LighthouseThresholdsConfig;
+};
+
+const collectLhrFromParsed = (parsed: unknown, sourcePath: string, filterMetadata: boolean): unknown[] => {
+  if (Array.isArray(parsed)) {
+    if (!filterMetadata) {
+      return parsed;
+    }
+    const matched = parsed.filter(isLikelyLhrObject);
+    if (matched.length === 0) {
+      Logger.warn(`Skipping non-Lighthouse metadata JSON: ${sourcePath}`);
+    }
+    return matched;
+  }
+
+  if (filterMetadata && !isLikelyLhrObject(parsed)) {
+    Logger.warn(`Skipping non-Lighthouse metadata JSON: ${sourcePath}`);
+    return [];
+  }
+
+  return [parsed];
+};
+
+const discoverLighthouseInputs = (
+  inputPath: string,
+  explicitPath?: string
+): { inputs: unknown[]; found: boolean } => {
+  if (explicitPath !== undefined) {
+    if (!existsSync(explicitPath)) {
+      throw new Error(`Lighthouse input path not found: ${explicitPath}`);
+    }
+
+    const stats = statSync(explicitPath);
+    const lhrInputs: unknown[] = [];
+
+    if (stats.isFile()) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(readFileSync(explicitPath, 'utf-8'));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(`Invalid JSON in Lighthouse file (${explicitPath}): ${message}`);
+      }
+      lhrInputs.push(...collectLhrFromParsed(parsed, explicitPath, false));
+      return { inputs: lhrInputs, found: true };
+    }
+
+    if (stats.isDirectory()) {
+      const entries = readdirSync(explicitPath)
+        .filter((name) => name.endsWith('.json'))
+        .sort();
+
+      for (const entry of entries) {
+        const filePath = join(explicitPath, entry);
+        let isFile = false;
+        try {
+          isFile = statSync(filePath).isFile();
+        } catch {
+          continue;
+        }
+        if (!isFile) {
+          continue;
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(readFileSync(filePath, 'utf-8'));
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          throw new Error(`Invalid JSON in Lighthouse file (${filePath}): ${message}`);
+        }
+        lhrInputs.push(...collectLhrFromParsed(parsed, filePath, true));
+      }
+      return { inputs: lhrInputs, found: true };
+    }
+
+    throw new Error(`Lighthouse input path must be a JSON file or directory: ${explicitPath}`);
+  }
+
+  // Auto-discovery in inputPath (merged and deduplicated by resolved path)
+  const discoveredFiles: string[] = [];
+  const seenResolvedPaths = new Set<string>();
+
+  const addCandidate = (candidatePath: string): void => {
+    if (!existsSync(candidatePath)) {
+      return;
+    }
+    try {
+      if (!statSync(candidatePath).isFile()) {
+        return;
+      }
+    } catch {
+      return;
+    }
+    const resolved = resolve(candidatePath);
+    if (!seenResolvedPaths.has(resolved)) {
+      seenResolvedPaths.add(resolved);
+      discoveredFiles.push(candidatePath);
+    }
+  };
+
+  // 1. lighthouse-results.json
+  addCandidate(join(inputPath, 'lighthouse-results.json'));
+
+  // 2. Top-level lighthouse-*.json files
+  if (existsSync(inputPath) && statSync(inputPath).isDirectory()) {
+    const topLevelFiles = readdirSync(inputPath)
+      .filter((name) => name.startsWith('lighthouse-') && name.endsWith('.json'))
+      .sort();
+    for (const file of topLevelFiles) {
+      addCandidate(join(inputPath, file));
+    }
+  }
+
+  // 3. Any *.json file inside join(inputPath, 'lighthouse')
+  const lhDir = join(inputPath, 'lighthouse');
+  if (existsSync(lhDir) && statSync(lhDir).isDirectory()) {
+    const subFiles = readdirSync(lhDir)
+      .filter((name) => name.endsWith('.json'))
+      .sort();
+    for (const file of subFiles) {
+      addCandidate(join(lhDir, file));
+    }
+  }
+
+  if (discoveredFiles.length === 0) {
+    return { inputs: [], found: false };
+  }
+
+  const lhrInputs: unknown[] = [];
+  for (const filePath of discoveredFiles) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(filePath, 'utf-8'));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      Logger.warn(`Skipping invalid Lighthouse JSON file (${filePath}): ${message}`);
+      continue;
+    }
+    lhrInputs.push(...collectLhrFromParsed(parsed, filePath, true));
+  }
+
+  return { inputs: lhrInputs, found: lhrInputs.length > 0 };
+};
+
+export const buildReport = async (
+  inputPath: string,
+  outputPath: string,
+  clean: boolean = false,
+  options?: BuildReportOptions
+): Promise<string> => {
   if (clean) {
     cleanOutput(outputPath);
   }
@@ -149,6 +345,13 @@ export const buildReport = async (inputPath: string, outputPath: string, clean: 
     k6Report = parseK6(k6Raw);
   }
 
+  const lhThresholds: LighthouseThresholdsConfig | undefined = loadLighthouseThresholds(options?.lhThresholdsPath);
+  const discoveredLh = discoverLighthouseInputs(inputPath, options?.lighthousePath);
+  let lighthouseReport: LighthouseReport | null = null;
+  if (discoveredLh.found || options?.lighthousePath !== undefined) {
+    lighthouseReport = parseLighthouse(discoveredLh.inputs, lhThresholds);
+  }
+
   // --- History Management ---
   mkdirSync(outputPath, { recursive: true });
   const historyPath = join(outputPath, '.grimoir-history.json');
@@ -184,6 +387,13 @@ export const buildReport = async (inputPath: string, outputPath: string, clean: 
         avgLatencyMs: k6Report.metrics.avgLatencyMs ?? null,
         errorRatePercent: k6Report.metrics.errorRatePercent ?? null,
         throughputRps: k6Report.metrics.throughputRps ?? null,
+      }
+    } : {}),
+    ...(lighthouseReport ? {
+      lighthouse: {
+        avgScore: lighthouseReport.summary.avgPerformanceScore,
+        worstScore: lighthouseReport.summary.worstPerformanceScore,
+        runCount: lighthouseReport.summary.totalRuns,
       }
     } : {}),
   };
@@ -252,7 +462,7 @@ export const buildReport = async (inputPath: string, outputPath: string, clean: 
   // ⚡ Bolt: Use async writing to avoid blocking event loop when saving large history
   await fsPromises.writeFile(historyPath, JSON.stringify(historyData, null, 2), 'utf-8');
 
-  const html: string = generateHTML(playwrightReport, k6Report, historyData);
+  const html: string = generateHTML(playwrightReport, k6Report, historyData, lighthouseReport);
   const tempHtmlPath = join(outputPath, `index.html.tmp.${Date.now()}`);
   await fsPromises.writeFile(tempHtmlPath, html, 'utf-8');
   await fsPromises.rename(tempHtmlPath, join(outputPath, 'index.html'));
@@ -279,6 +489,18 @@ export const buildReport = async (inputPath: string, outputPath: string, clean: 
     }
     if (k6Report.warnings.length > 0) {
       Logger.info(`   ⚠️ Warnings:   ${k6Report.warnings.join(' | ')}`);
+    }
+  }
+
+  if (lighthouseReport) {
+    Logger.info(`\n⚡ Lighthouse Frontend Performance:`);
+    Logger.info(`   Runs:          ${lighthouseReport.summary.totalRuns} (${lighthouseReport.summary.passedRuns} passed, ${lighthouseReport.summary.failedRuns} failed)`);
+    Logger.info(`   Avg Score:     ${lighthouseReport.summary.avgPerformanceScore !== null ? `${lighthouseReport.summary.avgPerformanceScore}/100` : 'N/A'}`);
+    Logger.info(`   Worst Score:   ${lighthouseReport.summary.worstPerformanceScore !== null ? `${lighthouseReport.summary.worstPerformanceScore}/100` : 'N/A'}`);
+    Logger.info(`   Avg LCP:       ${lighthouseReport.summary.avgLcpMs !== null ? `${lighthouseReport.summary.avgLcpMs}ms` : 'N/A'}`);
+    Logger.info(`   Avg CLS:       ${lighthouseReport.summary.avgCls !== null ? `${lighthouseReport.summary.avgCls}` : 'N/A'}`);
+    if (lighthouseReport.warnings.length > 0) {
+      Logger.info(`   ⚠️ Warnings:   ${lighthouseReport.warnings.join(' | ')}`);
     }
   }
 
@@ -309,10 +531,16 @@ export const createProgram = (): Command => {
     .option('-c, --clean', 'Clean previous execution history before generating report')
     .option('--no-serve', 'Do not start the report server')
     .option('-w, --watch', 'Watch input folder and regenerate on changes')
+    .option('--lighthouse <path>', 'Path to a Lighthouse JSON file or directory (overrides auto-discovery)')
+    .option('--lh-thresholds <path>', 'Path to a JSON file defining custom Lighthouse performance thresholds')
     .action(async (options: GenerateOptions): Promise<void> => {
       Logger.info(`📖 Grimoir - Generating report...`);
 
-      await buildReport(options.input, options.output, !!options.clean);
+      const buildOpts: BuildReportOptions = {
+        lighthousePath: options.lighthouse,
+        lhThresholdsPath: options.lhThresholds,
+      };
+      await buildReport(options.input, options.output, !!options.clean, buildOpts);
 
       Logger.info(`\n🔮 Report saved at: ${join(options.output, 'index.html')}`);
 
@@ -352,7 +580,7 @@ export const createProgram = (): Command => {
               }
               isBuilding = true;
               try {
-                await buildReport(options.input, options.output);
+                await buildReport(options.input, options.output, false, buildOpts);
               } catch {
                 Logger.info(`   ⚠️  Error regenerating, waiting for next change...`);
               } finally {

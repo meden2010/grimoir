@@ -2,29 +2,9 @@ import { readFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import { PlaywrightReport, PlaywrightSuite, PlaywrightSpec } from '../parsers/playwright.parser';
 import { K6Report } from '../parsers/k6.parser';
-
-
-class SafeString {
-  constructor(public value: string) {}
-  toString() { return this.value; }
-}
-
-const safe = (val: string) => new SafeString(val);
-
-// ⚡ Bolt Optimization: Replaced sequential replace calls with a single regex and a map.
-// Expected savings: Reduces O(5N) string allocations to O(N), saving memory and CPU on large reports.
-const ESCAPE_MAP: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#039;'
-};
-
-const escapeHtml = (unsafe: string): string => {
-  if (!unsafe) return "";
-  return String(unsafe).replace(/[&<>"']/g, (m) => ESCAPE_MAP[m]);
-};
+import { LighthouseReport } from '../parsers/lighthouse.parser';
+import { escapeHtml, SafeString, safe, generateTableWrapper } from './html.util';
+import { renderLighthouseSection } from './lighthouse.renderer';
 
 interface Placeholders {
   [key: string]: string | number | SafeString;
@@ -111,7 +91,7 @@ const formatDuration = (ms: number | null | undefined): string => {
   return `${ms}ms`;
 };
 
-interface Failure {
+export interface Failure {
   type: 'Automated' | 'Performance';
   suite: string;
   test: string;
@@ -122,7 +102,11 @@ interface Failure {
 }
 
 // ⚡ Bolt Optimization: Replaced chained .filter().map() with a single for loop to avoid intermediate array allocations.
-const buildFailures = (playwright: PlaywrightReport, k6: K6Report | null): Failure[] => {
+export const buildFailures = (
+  playwright: PlaywrightReport,
+  k6: K6Report | null,
+  lighthouse: LighthouseReport | null = null
+): Failure[] => {
   const rows = extractAutomatedRows(playwright.suites);
   const automatedFailures: Failure[] = [];
   for (let i = 0; i < rows.length; i++) {
@@ -190,6 +174,36 @@ const buildFailures = (playwright: PlaywrightReport, k6: K6Report | null): Failu
             snippet: `Scenario: ${name} | VUs: ${scenario.vus} | Iterations: ${scenario.iterations}`,
             duration: k6.stats.duration || 0,
           });
+        }
+      }
+    }
+  }
+
+  if (lighthouse && Array.isArray(lighthouse.runs)) {
+    for (const run of lighthouse.runs) {
+      if (run.runtimeError) {
+        performanceFailures.push({
+          type: 'Performance' as const,
+          suite: 'Lighthouse Runtime',
+          test: `${run.url} (${run.formFactor}) — Runtime Error`,
+          error: `Lighthouse runtime error (${run.runtimeError.code}): ${run.runtimeError.message}`,
+          snippet: `URL: ${run.url} | Form Factor: ${run.formFactor} | Code: ${run.runtimeError.code}`,
+          duration: 0,
+        });
+      }
+
+      if (Array.isArray(run.thresholdResults)) {
+        for (const t of run.thresholdResults) {
+          if (t.passed === false) {
+            performanceFailures.push({
+              type: 'Performance' as const,
+              suite: 'Lighthouse Thresholds',
+              test: `${run.url} (${run.formFactor}) — ${t.metric}`,
+              error: `Lighthouse threshold breached on '${t.metric}': observed ${t.actual}, limit ${t.limit}`,
+              snippet: `URL: ${run.url} | Form Factor: ${run.formFactor} | Metric: ${t.metric} | Observed: ${t.actual} | Limit: ${t.limit}`,
+              duration: 0,
+            });
+          }
         }
       }
     }
@@ -390,23 +404,6 @@ const generateAutomatedTestRows = (playwright: PlaywrightReport): string => {
 };
 
 
-const generateTableWrapper = (title: string, ariaLabel: string, headersHtml: string, rowsHtml: string): string => {
-  return `
-      <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-gutter mt-base">
-        <h3 class="font-display text-base font-semibold text-on-surface tracking-wide uppercase mb-base">${title}</h3>
-        <div class="overflow-x-auto grimoir-table-wrapper" tabindex="0" role="region" aria-label="${ariaLabel}">
-          <table class="w-full text-left grimoir-data-table">
-            <thead>
-              ${headersHtml}
-            </thead>
-            <tbody>
-              ${rowsHtml}
-            </tbody>
-          </table>
-        </div>
-      </div>`;
-};
-
 export const generateK6EndpointsTable = (k6: K6Report | null): string => {
   if (!k6 || !k6.endpoints || k6.endpoints.length === 0) {
     return '';
@@ -548,7 +545,12 @@ const generateCoverageChips = (
   }).join('');
 };
 
-export const generateHTML = (playwright: PlaywrightReport, k6: K6Report | null, history: any = { runs: [], tests: {} }): string => {
+export const generateHTML = (
+  playwright: PlaywrightReport,
+  k6: K6Report | null,
+  history: any = { runs: [], tests: {} },
+  lighthouse: LighthouseReport | null = null
+): string => {
   const k6Stats = k6?.stats ?? {
     totalRequests: 0,
     failedRequests: 0,
@@ -591,17 +593,18 @@ export const generateHTML = (playwright: PlaywrightReport, k6: K6Report | null, 
   // Evaluated execution units are tests/thresholds with definite pass/fail outcomes.
   // - Automated test cases (Playwright)
   // - Performance thresholds from k6 summary (if present and evaluated)
+  // - Frontend performance runs from Lighthouse (if present)
   // RULE: If a k6 metric is null, or k6 has 0 thresholds, it contributes 0 units
   // to the Health Score (neither penalizes as failure nor inflates as pass).
   // -------------------------------------------------------------
   const k6ThresholdsTotal = k6?.thresholds ? k6.thresholds.total : 0;
   const k6ThresholdsPassed = k6?.thresholds ? k6.thresholds.passed : 0;
-  const totalPerformanceScenarios = k6Stats.totalScenarios;
+  const k6TotalScenarios = k6Stats.totalScenarios;
   const passedPerformanceScenariosValue = k6Stats.passedScenarios;
-  const failedPerformanceScenarios = Math.max(0, totalPerformanceScenarios - passedPerformanceScenariosValue);
+  const failedPerformanceScenarios = Math.max(0, k6TotalScenarios - passedPerformanceScenariosValue);
 
   const isAutomatedActive: boolean = playwright.stats.total > 0;
-  const isPerformanceActive: boolean = !!k6 && (
+  const isK6Active: boolean = !!k6 && (
     k6.metrics.p95LatencyMs !== null ||
     k6.metrics.errorRatePercent !== null ||
     k6.metrics.throughputRps !== null ||
@@ -609,10 +612,18 @@ export const generateHTML = (playwright: PlaywrightReport, k6: K6Report | null, 
     k6.stats.totalRequests > 0 ||
     k6.warnings.length > 0
   );
+  const isLighthouseActive: boolean = Boolean(
+    lighthouse && (lighthouse.runs.length > 0 || lighthouse.warnings.length > 0)
+  );
+  const isPerformanceActive: boolean = isK6Active || isLighthouseActive;
 
-  const totalExecutionUnits: number = totalAutomatedCases + k6ThresholdsTotal;
-  const passedExecutionUnits: number = passedAutomatedCases + k6ThresholdsPassed;
-  const hasNoK6Thresholds: boolean = isPerformanceActive && k6ThresholdsTotal === 0;
+  const lhTotalRuns = isLighthouseActive && lighthouse ? lighthouse.summary.totalRuns : 0;
+  const lhPassedRuns = isLighthouseActive && lighthouse ? lighthouse.summary.passedRuns : 0;
+  const totalPerformanceScenarios = k6TotalScenarios + lhTotalRuns;
+
+  const totalExecutionUnits: number = totalAutomatedCases + k6ThresholdsTotal + lhTotalRuns;
+  const passedExecutionUnits: number = passedAutomatedCases + k6ThresholdsPassed + lhPassedRuns;
+  const hasNoK6Thresholds: boolean = isK6Active && k6ThresholdsTotal === 0;
   const executionSuccessRate: number = totalExecutionUnits > 0
     ? Math.round((passedExecutionUnits / totalExecutionUnits) * 100)
     : hasNoK6Thresholds ? 0 : 100;
@@ -636,16 +647,16 @@ export const generateHTML = (playwright: PlaywrightReport, k6: K6Report | null, 
 
   const coverageTypes: number = Number(isAutomatedActive) + Number(isPerformanceActive);
   const totalCoverage: number = 4;
-  const performanceFailureRate: number = totalPerformanceScenarios > 0
-    ? Math.round((failedPerformanceScenarios / totalPerformanceScenarios) * 100)
+  const performanceFailureRate: number = k6TotalScenarios > 0
+    ? Math.round((failedPerformanceScenarios / k6TotalScenarios) * 100)
     : 0;
-  const scenarioSuccessRate: number = totalPerformanceScenarios > 0
-    ? Math.round((passedPerformanceScenariosValue / totalPerformanceScenarios) * 100)
+  const scenarioSuccessRate: number = k6TotalScenarios > 0
+    ? Math.round((passedPerformanceScenariosValue / k6TotalScenarios) * 100)
     : 100;
   const requestFailureRate: number = totalRequests > 0
     ? Math.round((failedRequests / totalRequests) * 100)
     : 0;
-  const totalExecution: number = totalAutomatedCases + totalPerformanceScenarios;
+  const totalExecution: number = totalAutomatedCases + k6TotalScenarios + lhTotalRuns;
   const playwrightDurationMs: number = playwright.stats.duration;
   const generatedAt: string = new Date().toLocaleString();
 
@@ -660,7 +671,7 @@ export const generateHTML = (playwright: PlaywrightReport, k6: K6Report | null, 
     totalSkipped,
   ]);
 
-  const failures = buildFailures(playwright, k6);
+  const failures = buildFailures(playwright, k6, lighthouse);
   const totalFailuresCount = failures.length;
   const healthFailuresCtaVisible = totalFailuresCount > 0 ? '' : 'hidden';
 
@@ -1103,6 +1114,7 @@ export const generateHTML = (playwright: PlaywrightReport, k6: K6Report | null, 
     totalCoverage,
     totalRequests,
     totalPerformanceScenarios,
+    k6TotalScenarios,
     passedPerformanceScenarios: passedPerformanceScenariosValue,
     failedPerformanceScenarios,
     performanceFailureRate,
@@ -1148,9 +1160,21 @@ export const generateHTML = (playwright: PlaywrightReport, k6: K6Report | null, 
     playwrightSuitesJson: safe(JSON.stringify(playwright.suites).replace(/</g, '\\u003c')),
     coverageChips: safe(generateCoverageChips(automatedCoverageStatus, performanceCoverageStatus)),
     automatedCasesVisible: isAutomatedActive ? '' : 'hidden',
-    performanceRequestsVisible: isPerformanceActive ? '' : 'hidden',
+    performanceRequestsVisible: isK6Active ? '' : 'hidden',
     automatedTabVisible: isAutomatedActive ? '' : 'hidden',
     performanceTabVisible: isPerformanceActive ? '' : 'hidden',
     historyData: safe(JSON.stringify(history).replace(/</g, '\\u003c')),
+    k6SubtabHidden: isK6Active ? '' : 'hidden',
+    lhSubtabHidden: isLighthouseActive ? '' : 'hidden',
+    k6SubtabActive: isK6Active ? 'active' : '',
+    lhSubtabActive: !isK6Active && isLighthouseActive ? 'active' : '',
+    k6SubtabAriaSelected: isK6Active ? 'true' : 'false',
+    lhSubtabAriaSelected: !isK6Active && isLighthouseActive ? 'true' : 'false',
+    k6PanelHidden: isK6Active ? '' : 'hidden',
+    lhPanelHidden: !isK6Active && isLighthouseActive ? '' : 'hidden',
+    k6SubtabBadge: String(k6Stats.totalScenarios),
+    lhSubtabBadge: String(isLighthouseActive && lighthouse ? lighthouse.summary.totalRuns : 0),
+    lighthouseSection: safe(renderLighthouseSection(lighthouse)),
+    lighthouseData: safe(lighthouse ? JSON.stringify(lighthouse).replace(/</g, '\\u003c') : 'null'),
   });
 };
