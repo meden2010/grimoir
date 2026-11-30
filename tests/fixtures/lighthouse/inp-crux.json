@@ -1,0 +1,42 @@
+{
+  "lighthouseVersion": "12.2.0",
+  "requestedUrl": "https://example.com/dashboard",
+  "finalDisplayedUrl": "https://example.com/dashboard",
+  "fetchTime": "2026-11-22T10:10:00.000Z",
+  "configSettings": {
+    "formFactor": "mobile"
+  },
+  "categories": {
+    "performance": {
+      "id": "performance",
+      "title": "Performance",
+      "score": 0.82
+    }
+  },
+  "audits": {
+    "largest-contentful-paint": {
+      "id": "largest-contentful-paint",
+      "numericValue": 2100.0
+    },
+    "first-contentful-paint": {
+      "id": "first-contentful-paint",
+      "numericValue": 1400.0
+    },
+    "cumulative-layout-shift": {
+      "id": "cumulative-layout-shift",
+      "numericValue": 0.05
+    },
+    "interaction-to-next-paint": {
+      "id": "interaction-to-next-paint",
+      "numericValue": 185.446
+    },
+    "total-blocking-time": {
+      "id": "total-blocking-time",
+      "numericValue": 420.0
+    },
+    "server-response-time": {
+      "id": "server-response-time",
+      "numericValue": 450.0
+    }
+  }
+}

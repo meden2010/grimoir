@@ -1502,6 +1502,49 @@
         aria-labelledby="tab-btn-perf"
         class="tab-panel hidden-panel hidden flex flex-col gap-gutter"
       >
+        <!-- Performance Sources Sub-Tab Navigation -->
+        <div
+          id="perfSubtabNav"
+          class="perf-subtab-nav"
+          role="tablist"
+          aria-label="Performance Sources"
+        >
+          <button
+            type="button"
+            role="tab"
+            id="perf-subtab-btn-k6"
+            class="perf-subtab-btn __K6_SUBTAB_ACTIVE__"
+            aria-selected="__K6_SUBTAB_ARIA_SELECTED__"
+            aria-controls="perf-panel-k6"
+            data-perf-subtab="k6"
+            __K6_SUBTAB_HIDDEN__
+          >
+            Backend Load (k6)
+            <span class="tab-badge">__K6_SUBTAB_BADGE__</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="perf-subtab-btn-lighthouse"
+            class="perf-subtab-btn __LH_SUBTAB_ACTIVE__"
+            aria-selected="__LH_SUBTAB_ARIA_SELECTED__"
+            aria-controls="perf-panel-lighthouse"
+            data-perf-subtab="lighthouse"
+            __LH_SUBTAB_HIDDEN__
+          >
+            Frontend Performance (Lighthouse)
+            <span class="tab-badge">__LH_SUBTAB_BADGE__</span>
+          </button>
+        </div>
+
+        <!-- Backend Load (k6) Sub-Tab Panel -->
+        <div
+          id="perf-panel-k6"
+          class="perf-subtab-panel __K6_SUBTAB_ACTIVE__ flex flex-col gap-gutter"
+          role="tabpanel"
+          aria-labelledby="perf-subtab-btn-k6"
+          __K6_PANEL_HIDDEN__
+        >
         <!-- Primary KPI Grid (Total Requests, Success Rate, Error Rate, P95 Latency, Throughput, VUs, Thresholds) -->
         <div
           class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-base"
@@ -1771,7 +1814,7 @@
                 </dl>
                 <p class="text-xs text-outline font-mono mt-4">
                   Scenarios evaluated: __PASSED_PERFORMANCE_SCENARIOS__ /
-                  __TOTAL_PERFORMANCE_SCENARIOS__ passed
+                  __K6_TOTAL_SCENARIOS__ passed
                 </p>
               </div>
 
@@ -1978,6 +2021,18 @@
             __K6_CUSTOM_METRICS_TABLE__
           </div>
         </section>
+        </div>
+
+        <!-- Frontend Performance (Lighthouse) Sub-Tab Panel -->
+        <div
+          id="perf-panel-lighthouse"
+          class="perf-subtab-panel __LH_SUBTAB_ACTIVE__ flex flex-col gap-gutter"
+          role="tabpanel"
+          aria-labelledby="perf-subtab-btn-lighthouse"
+          __LH_PANEL_HIDDEN__
+        >
+          __LIGHTHOUSE_SECTION__
+        </div>
       </div>
 
       <!-- Error Detail Modal -->
@@ -2360,6 +2415,7 @@
 
     <!-- Tab switching & Interactive Report Script -->
     <script>
+      const lighthouseData = __LIGHTHOUSE_DATA__;
       __CUSTOM_SCRIPTS__;
     </script>
   </body>
