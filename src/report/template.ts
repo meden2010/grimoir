@@ -254,17 +254,20 @@ const generateFailureRows = (failures: Failure[]): string => {
     }
 
     return `
-              <tr class="hover:bg-error/5 transition-colors duration-500 group failure-row relative" data-index="${index}">
+              <tr class="hover:bg-error/5 transition-colors duration-300 group failure-row cursor-pointer relative" data-index="${index}" data-failure-type="${type}">
                 <td class="p-gutter pl-4 relative">
                   <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 ${typeColor} text-xs font-bold rounded-full border">
                     <span class="w-1.5 h-1.5 ${dotColor} rounded-full" aria-hidden="true"></span> ${typeLabel}
                   </span>
                 </td>
-                <td class="p-gutter font-body-md text-on-surface font-semibold text-sm">${escapeHtml(test)}</td>
+                <td class="p-gutter">
+                  <div class="font-body-md text-on-surface font-semibold text-sm">${escapeHtml(test)}</div>
+                  <div class="font-mono text-xs text-outline mt-0.5 truncate max-w-[280px]" title="${escapeHtml(suite)}">${escapeHtml(suite)}</div>
+                </td>
                 <td class="p-gutter max-w-[320px]">
                   <div class="flex items-center justify-between gap-2 min-w-0">
-                    <span class="font-mono text-sm text-error/90 truncate hidden md:inline">${escapeHtml(firstLineError)}</span>
-                    <button type="button" class="view-error-btn inline-flex items-center justify-center w-8 h-8 text-on-surface-variant hover:text-primary active:scale-[0.96] transition-[color,border-color,background-color,transform] duration-500 rounded-lg border border-outline-variant/40 hover:border-primary/50 bg-surface-container shrink-0" data-error-html="${escapeHtml(fullErrorHtml)}" aria-label="View full error for ${escapeHtml(test)}" title="View full diagnostic">
+                    <span class="font-mono text-xs sm:text-sm text-error/90 truncate max-w-[160px] sm:max-w-[260px]">${escapeHtml(firstLineError)}</span>
+                    <button type="button" class="view-error-btn inline-flex items-center justify-center w-8 h-8 text-on-surface-variant hover:text-primary active:scale-[0.96] transition-[color,border-color,background-color,transform] duration-300 rounded-lg border border-outline-variant/40 hover:border-primary/50 bg-surface-container shrink-0" data-error-html="${escapeHtml(fullErrorHtml)}" aria-label="View full error for ${escapeHtml(test)}" title="View full diagnostic">
                       <span class="material-symbols-outlined text-base" aria-hidden="true">open_in_full</span>
                     </button>
                   </div>
@@ -484,24 +487,60 @@ export const generateK6EndpointsTable = (k6: K6Report | null): string => {
       </div>`;
 };
 
-const generateCoverageChips = (isAutomatedActive: boolean, isPerformanceActive: boolean): string => {
-  const types = [
-    { label: 'Automated', active: isAutomatedActive },
-    { label: 'Performance', active: isPerformanceActive },
-    { label: 'API', active: false },
-    { label: 'Unit', active: false },
+type CoverageStatus = 'passed' | 'failed' | 'warning' | 'inactive';
+
+const generateCoverageChips = (
+  automatedStatus: CoverageStatus,
+  performanceStatus: CoverageStatus,
+): string => {
+  const types: Array<{ label: string; status: CoverageStatus; tab?: string }> = [
+    { label: 'Automated', status: automatedStatus, tab: 'automated' },
+    { label: 'Performance', status: performanceStatus, tab: 'perf' },
+    { label: 'API', status: 'inactive' },
+    { label: 'Unit', status: 'inactive' },
   ];
 
+  const statusConfig: Record<CoverageStatus, { led: string; border: string; text: string; titleSuffix: string }> = {
+    passed: {
+      led: 'led-on-emerald',
+      border: 'border-emerald-500/35 bg-surface-container/90 hover:border-emerald-400/60 shadow-[inset_0_1px_0_0_rgba(46,204,113,0.16)]',
+      text: 'text-on-surface font-semibold',
+      titleSuffix: 'healthy — open tab',
+    },
+    failed: {
+      led: 'led-on-crimson',
+      border: 'border-error/45 bg-error/10 hover:border-error/70 shadow-[inset_0_1px_0_0_rgba(231,76,60,0.16)]',
+      text: 'text-on-surface font-semibold',
+      titleSuffix: 'has failures — open tab',
+    },
+    warning: {
+      led: 'led-on-amber',
+      border: 'border-amber-500/40 bg-amber-950/20 hover:border-amber-400/70 shadow-[inset_0_1px_0_0_rgba(243,156,18,0.16)]',
+      text: 'text-on-surface font-semibold',
+      titleSuffix: 'needs attention — open tab',
+    },
+    inactive: {
+      led: 'led-off',
+      border: 'border-outline-variant/25 bg-surface-container-low/50 opacity-75',
+      text: 'text-outline font-medium',
+      titleSuffix: 'not executed',
+    },
+  };
+
   return types.map(type => {
-    const ledClass = type.active ? 'led-on-emerald' : 'led-off';
-    const chipBorder = type.active
-      ? 'border-primary/40 bg-surface-container/90 shadow-[inset_0_1px_0_0_rgba(229,197,131,0.18)]'
-      : 'border-outline-variant/25 bg-surface-container-low/50 opacity-75';
-    const textClass = type.active ? 'text-on-surface font-semibold' : 'text-outline font-medium';
+    const cfg = statusConfig[type.status];
+    if (type.status !== 'inactive' && type.tab) {
+      return `
+            <button type="button" data-goto-tab="${type.tab}" title="${type.label}: ${cfg.titleSuffix}" class="coverage-chip-btn inline-flex items-center gap-2.5 px-3 py-1.5 rounded-lg border transition-all duration-300 cursor-pointer active:scale-[0.98] ${cfg.border}">
+              <span class="led-indicator ${cfg.led}" aria-hidden="true"></span>
+              <span class="font-body-md ${cfg.text} text-xs tracking-wide">${type.label}</span>
+              <span class="material-symbols-outlined text-[14px] text-on-surface-variant" aria-hidden="true">arrow_forward</span>
+            </button>`;
+    }
     return `
-            <div class="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-lg border transition-colors duration-500 ${chipBorder}">
-              <span class="led-indicator ${ledClass}" aria-hidden="true"></span>
-              <span class="font-body-md ${textClass} text-xs tracking-wide">${type.label}</span>
+            <div title="${type.label}: ${cfg.titleSuffix}" class="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-lg border transition-colors duration-300 ${cfg.border}">
+              <span class="led-indicator ${cfg.led}" aria-hidden="true"></span>
+              <span class="font-body-md ${cfg.text} text-xs tracking-wide">${type.label}</span>
             </div>`;
   }).join('');
 };
@@ -526,6 +565,12 @@ export const generateHTML = (
   const passedTestCases: number = playwright.stats.passed;
   const failedTestCases: number = playwright.stats.failed;
   const skippedTestCases: number = playwright.stats.skipped;
+
+  const automatedRows = extractAutomatedRows(playwright.suites);
+  let flakyTestCases = 0;
+  for (let i = 0; i < automatedRows.length; i++) {
+    if (automatedRows[i].status === 'flaky') flakyTestCases++;
+  }
 
   const totalAutomatedCases: number = totalTestCases;
   const passedAutomatedCases: number = passedTestCases;
@@ -617,12 +662,74 @@ export const generateHTML = (
 
   const totalPassed: number = passedAutomatedCases + passedPerformanceScenariosValue;
   const totalFailed: number = failedTestCases + failedPerformanceScenarios;
+  const totalFlaky: number = flakyTestCases;
   const totalSkipped: number = skippedTestCases;
   const overallStatusArray: string = JSON.stringify([
     totalPassed,
     totalFailed,
+    totalFlaky,
     totalSkipped,
   ]);
+
+  const failures = buildFailures(playwright, k6, lighthouse);
+  const totalFailuresCount = failures.length;
+  const healthFailuresCtaVisible = totalFailuresCount > 0 ? '' : 'hidden';
+
+  const breakdownParts: string[] = [];
+  if (totalAutomatedCases > 0) {
+    breakdownParts.push(`${passedAutomatedCases}/${totalAutomatedCases} Automated`);
+  }
+  if (k6ThresholdsTotal > 0) {
+    breakdownParts.push(`${k6ThresholdsPassed}/${k6ThresholdsTotal} k6 Thresholds`);
+  } else if (isPerformanceActive && totalPerformanceScenarios > 0) {
+    breakdownParts.push(`${passedPerformanceScenariosValue}/${totalPerformanceScenarios} k6 Scenarios`);
+  }
+  const healthBreakdown: string = breakdownParts.length > 0
+    ? breakdownParts.join(' · ')
+    : 'No evaluated units';
+
+  let healthDeltaText = 'Baseline run — no prior history';
+  let healthDeltaColor = 'text-outline';
+  const runs = Array.isArray(history?.runs) ? history.runs : [];
+  if (runs.length >= 2) {
+    const prevRun = runs[runs.length - 2];
+    const prevTotal = Number(prevRun?.total) || 0;
+    const prevPassed = Number(prevRun?.passed) || 0;
+    if (prevTotal > 0 && totalAutomatedCases > 0) {
+      const prevRate = Math.round((prevPassed / prevTotal) * 100);
+      const delta = testCasePassRate - prevRate;
+      if (delta > 0) {
+        healthDeltaText = `+${delta}% pass rate vs previous run`;
+        healthDeltaColor = 'text-emerald-400';
+      } else if (delta < 0) {
+        healthDeltaText = `${delta}% pass rate vs previous run`;
+        healthDeltaColor = 'text-error';
+      } else {
+        healthDeltaText = 'No change vs previous run';
+        healthDeltaColor = 'text-on-surface-variant';
+      }
+    }
+  }
+
+  const avgTestDurationDisplay: string = totalAutomatedCases > 0
+    ? formatDuration(Math.round(playwrightDurationMs / totalAutomatedCases))
+    : '0ms';
+
+  const automatedCoverageStatus: CoverageStatus = !isAutomatedActive
+    ? 'inactive'
+    : failedTestCases > 0
+      ? 'failed'
+      : flakyTestCases > 0
+        ? 'warning'
+        : 'passed';
+
+  const performanceCoverageStatus: CoverageStatus = !isPerformanceActive
+    ? 'inactive'
+    : (failedPerformanceScenarios > 0 || (k6?.thresholds?.failed ?? 0) > 0)
+      ? 'failed'
+      : ((k6?.warnings?.length ?? 0) > 0 || hasNoK6Thresholds)
+        ? 'warning'
+        : 'passed';
 
   // k6Stats.duration is documented and normalized in milliseconds by k6 parser
   const k6DurationMs: number = Math.round(k6Stats.duration || 0);
@@ -632,8 +739,8 @@ export const generateHTML = (
   const k6DurationSec: number = Number((k6DurationMs / 1000).toFixed(1));
 
   const durationTypes = [
-    { label: 'Automated', value: playwrightDurationSec, color: '#8B5CF6' },
-    { label: 'Performance', value: k6DurationSec, color: '#FBBF24' },
+    { label: 'Automated', value: playwrightDurationSec, color: '#45A29E' },
+    { label: 'Performance', value: k6DurationSec, color: '#8A4FFF' },
     { label: 'API', value: 0, color: '#7A7580' },
     { label: 'Unit', value: 0, color: '#3b3742' },
   ].filter(type => type.value > 0);
@@ -981,6 +1088,11 @@ export const generateHTML = (
     healthScoreStrokeDashoffset,
     healthStatus,
     healthLabel,
+    healthBreakdown,
+    healthDeltaText,
+    healthDeltaColor,
+    healthFailuresCtaVisible,
+    totalFailuresCount,
     testCasePassRate,
     failureRate,
     executionSuccessRate,
@@ -989,7 +1101,9 @@ export const generateHTML = (
     totalTestCases,
     passedTestCases,
     failedTestCases,
+    flakyTestCases,
     skippedTestCases,
+    avgTestDurationDisplay,
     playwrightDuration: playwright.stats.duration,
     playwrightDurationMs,
     playwrightTotal: playwright.stats.total,
@@ -1028,6 +1142,8 @@ export const generateHTML = (
     k6ThroughputDisplay,
     k6ThresholdsStatusBadge: safe(k6ThresholdsStatusBadge),
     k6ThresholdsSummary,
+    k6ThresholdsTotal,
+    k6ThresholdsPassed,
     k6WarningsContainer: safe(k6WarningsContainer),
     k6ThresholdsTable: safe(k6ThresholdsTable),
     k6ScenariosTable: safe(k6ScenariosTable),
@@ -1039,10 +1155,10 @@ export const generateHTML = (
     durationData: safe(durationData),
     durationColors: safe(durationColors),
     playwrightDataArray: safe(playwrightDataArray),
-    failureRows: safe(generateFailureRows(buildFailures(playwright, k6, lighthouse))),
+    failureRows: safe(generateFailureRows(failures)),
     automatedTestRows: safe(generateAutomatedTestRows(playwright)),
     playwrightSuitesJson: safe(JSON.stringify(playwright.suites).replace(/</g, '\\u003c')),
-    coverageChips: safe(generateCoverageChips(isAutomatedActive, isPerformanceActive)),
+    coverageChips: safe(generateCoverageChips(automatedCoverageStatus, performanceCoverageStatus)),
     automatedCasesVisible: isAutomatedActive ? '' : 'hidden',
     performanceRequestsVisible: isK6Active ? '' : 'hidden',
     automatedTabVisible: isAutomatedActive ? '' : 'hidden',
