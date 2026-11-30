@@ -152,6 +152,17 @@
             if (btn) activateTab(btn, false);
           });
 
+          document.addEventListener("click", (e) => {
+            const jumpBtn = e.target.closest("[data-goto-tab]");
+            if (!jumpBtn) return;
+            const targetTab = jumpBtn.getAttribute("data-goto-tab");
+            const tabBtn = tabNav.querySelector(`button[data-tab="${targetTab}"]`);
+            if (tabBtn && !tabBtn.classList.contains("hidden")) {
+              activateTab(tabBtn, false);
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }
+          });
+
           tabNav.addEventListener("keydown", (e) => {
             const tabs = Array.from(
               tabNav.querySelectorAll("button[role='tab']:not(.hidden)"),
@@ -188,8 +199,19 @@
         const shareBtn = document.getElementById("btnShareReport");
         if (shareBtn) {
           shareBtn.addEventListener("click", () => {
-            const healthStatus = document.querySelector("[style*='color']")?.textContent?.trim() || "REPORT";
-            const summaryText = `Grimoir — Unified Test Report (${healthStatus})`;
+            const healthEl = document.getElementById("healthStatusText");
+            const healthStatus = healthEl?.getAttribute("data-health-status") || "REPORT";
+            const healthScore = healthEl?.getAttribute("data-health-score") || "—";
+            const failuresBadge = document.getElementById("failuresCountBadge");
+            const failureCount = failuresBadge ? failuresBadge.textContent.trim() : "0";
+            const summaryLines = [
+              `Grimoir — Unified Test Report`,
+              `Health: ${healthStatus} (${healthScore}%)`,
+              `Automated: __PASSED_TEST_CASES__/__TOTAL_TEST_CASES__ passed · __FAILED_TEST_CASES__ failed · __FLAKY_TEST_CASES__ flaky`,
+              `Performance: __TOTAL_PERFORMANCE_SCENARIOS__ scenarios · P95 __K6_P95_DISPLAY__ · __K6_THRESHOLDS_SUMMARY__`,
+              `Global Failures: ${failureCount}`,
+            ];
+            const summaryText = summaryLines.join("\n");
             if (navigator.clipboard && navigator.clipboard.writeText) {
               navigator.clipboard.writeText(summaryText).then(() => {
                 const icon = document.getElementById("shareIcon");
@@ -259,9 +281,14 @@
             leftGroup.className = "flex items-center gap-2.5";
 
             const box = document.createElement("span");
-            // Rule 2 Semantic Status Colors: Emerald, Crimson, Ashen Slate
-            const solidColors = ["#2ECC71", "#E74C3C", "#7F8C8D"];
-            const color = solidColors[item.index] || "#8A4FFF";
+            // Rule 2 Semantic Status Colors mapped by label
+            const labelColorMap = {
+              Passed: "#2ECC71",
+              Failed: "#E74C3C",
+              Flaky: "#F39C12",
+              Skipped: "#7F8C8D",
+            };
+            const color = labelColorMap[item.text] || "#8A4FFF";
             box.style.background = color;
             box.className = "w-3 h-3 rounded-full shrink-0";
 
@@ -360,28 +387,71 @@
       skippedGrad.addColorStop(0, "#95A5A6");
       skippedGrad.addColorStop(1, "#7F8C8D");
 
-      const statusData = __OVERALL_STATUS_ARRAY__;
+      const flakyGrad = ctxStatus.createLinearGradient(0, 0, 300, 300);
+      flakyGrad.addColorStop(0, "#F39C12");
+      flakyGrad.addColorStop(1, "#D35400");
+
+      const rawStatusData = __OVERALL_STATUS_ARRAY__;
+      const hasFlaky = Array.isArray(rawStatusData) && rawStatusData.length >= 4 && Number(rawStatusData[2]) > 0;
+      const statusLabels = hasFlaky
+        ? ["Passed", "Failed", "Flaky", "Skipped"]
+        : ["Passed", "Failed", "Skipped"];
+      const statusData = hasFlaky
+        ? rawStatusData
+        : Array.isArray(rawStatusData) && rawStatusData.length >= 4
+          ? [rawStatusData[0], rawStatusData[1], rawStatusData[3]]
+          : rawStatusData;
+      const statusBackgrounds = hasFlaky
+        ? [passedGrad, failedGrad, flakyGrad, skippedGrad]
+        : [passedGrad, failedGrad, skippedGrad];
+
       const nonZeroStatusSlices = Array.isArray(statusData)
         ? statusData.filter((v) => v > 0).length
         : 0;
 
+      const doughnutCenterPlugin = {
+        id: "doughnutCenter",
+        afterDraw(chart) {
+          const { ctx, chartArea } = chart;
+          if (!chartArea) return;
+          const total = chart.data.datasets[0].data.reduce(
+            (sum, v, i) => (chart.getDataVisibility(i) ? sum + (Number(v) || 0) : sum),
+            0,
+          );
+          const centerX = (chartArea.left + chartArea.right) / 2;
+          const centerY = (chartArea.top + chartArea.bottom) / 2;
+
+          ctx.save();
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.font = "bold 28px 'Cinzel', serif";
+          ctx.fillStyle = "#F0ECE1";
+          ctx.fillText(total.toLocaleString(), centerX, centerY - 8);
+          ctx.font = "600 10px 'Inter', sans-serif";
+          ctx.fillStyle = "#9BA3B0";
+          ctx.fillText("VISIBLE UNITS", centerX, centerY + 14);
+          ctx.restore();
+        },
+      };
+
       const overviewStatusChartInstance = new Chart(ctxStatus, {
-        type: "pie",
+        type: "doughnut",
         data: {
-          labels: ["Passed", "Failed", "Skipped"],
+          labels: statusLabels,
           datasets: [
             {
               data: statusData,
-              backgroundColor: [passedGrad, failedGrad, skippedGrad],
+              backgroundColor: statusBackgrounds,
               borderColor: "#13171F",
               borderWidth: nonZeroStatusSlices > 1 ? 2 : 0,
-              hoverOffset: 14,
+              hoverOffset: 10,
             },
           ],
         },
         options: {
           ...chartOptions,
-          layout: { padding: 16 },
+          cutout: "60%",
+          layout: { padding: 14 },
           animation: {
             duration: 1400,
             easing: "easeOutQuart",
@@ -417,7 +487,7 @@
             y: { display: false },
           },
         },
-        plugins: [glowPlugin, htmlLegendPlugin, dataLabelsPlugin],
+        plugins: [htmlLegendPlugin, dataLabelsPlugin, doughnutCenterPlugin],
       });
 
       setTimeout(() => {
@@ -1265,7 +1335,7 @@
         });
       })();
 
-      // Failures pagination, filter empty state with reset action, and accessible error modal with focus trap
+      // Failures pagination, type filter pills, search empty state with reset action, and accessible error modal with focus trap
       (function () {
         const rowsPerPage = 5;
         const tableBody = document.getElementById("failuresTableBody");
@@ -1276,6 +1346,7 @@
         const searchInput = document.getElementById("failureSearch");
         const clearSearchBtn = document.getElementById("clearFailureSearch");
         const countBadge = document.getElementById("failuresCountBadge");
+        const typeFilterContainer = document.getElementById("failureTypeFilters");
         const modal = document.getElementById("errorModal");
         const modalContent = document.getElementById("errorModalContent");
         const closeModal = document.getElementById("closeErrorModal");
@@ -1286,13 +1357,42 @@
         const allRows = Array.from(tableBody.querySelectorAll(".failure-row"));
         let filteredRows = [...allRows];
         let currentPage = 1;
+        let activeTypeFilter = "all";
+        let activeQuery = "";
+
+        if (typeFilterContainer && allRows.length > 0) {
+          typeFilterContainer.classList.remove("hidden");
+        }
+
+        function applyFilters() {
+          filteredRows = allRows.filter((row) => {
+            const rowType = row.getAttribute("data-failure-type") || "";
+            const matchesType = activeTypeFilter === "all" || rowType === activeTypeFilter;
+            if (!matchesType) return false;
+            if (!activeQuery) return true;
+            return row.textContent.toLowerCase().includes(activeQuery);
+          });
+          currentPage = 1;
+          updatePagination();
+        }
 
         function resetFailureSearch() {
           if (searchInput) searchInput.value = "";
           if (clearSearchBtn) clearSearchBtn.classList.add("hidden");
-          filteredRows = [...allRows];
-          currentPage = 1;
-          updatePagination();
+          activeQuery = "";
+          activeTypeFilter = "all";
+          if (typeFilterContainer) {
+            typeFilterContainer.querySelectorAll(".failure-type-btn").forEach((btn) => {
+              const isAll = btn.getAttribute("data-failure-filter") === "all";
+              btn.setAttribute("aria-pressed", String(isAll));
+              btn.classList.toggle("bg-primary/20", isAll);
+              btn.classList.toggle("text-primary-container", isAll);
+              btn.classList.toggle("border-primary/40", isAll);
+              btn.classList.toggle("text-on-surface-variant", !isAll);
+              btn.classList.toggle("border-transparent", !isAll);
+            });
+          }
+          applyFilters();
           if (searchInput) searchInput.focus();
         }
 
@@ -1304,6 +1404,13 @@
           if (countBadge) {
             countBadge.textContent = String(filteredRows.length);
             countBadge.classList.remove("hidden");
+            const isZero = filteredRows.length === 0;
+            countBadge.classList.toggle("bg-emerald-950/40", isZero);
+            countBadge.classList.toggle("text-emerald-400", isZero);
+            countBadge.classList.toggle("border-emerald-500/30", isZero);
+            countBadge.classList.toggle("bg-error/15", !isZero);
+            countBadge.classList.toggle("text-error", !isZero);
+            countBadge.classList.toggle("border-error/30", !isZero);
           }
 
           const start = (currentPage - 1) * rowsPerPage;
@@ -1352,14 +1459,28 @@
           if (nextBtn) nextBtn.disabled = currentPage === totalPages;
         }
 
+        if (typeFilterContainer) {
+          typeFilterContainer.addEventListener("click", (e) => {
+            const btn = e.target.closest(".failure-type-btn");
+            if (!btn) return;
+            activeTypeFilter = btn.getAttribute("data-failure-filter") || "all";
+            typeFilterContainer.querySelectorAll(".failure-type-btn").forEach((el) => {
+              const active = el === btn;
+              el.setAttribute("aria-pressed", String(active));
+              el.classList.toggle("bg-primary/20", active);
+              el.classList.toggle("text-primary-container", active);
+              el.classList.toggle("border-primary/40", active);
+              el.classList.toggle("text-on-surface-variant", !active);
+              el.classList.toggle("border-transparent", !active);
+            });
+            applyFilters();
+          });
+        }
+
         if (searchInput) {
           const applySearch = (query) => {
-            filteredRows = allRows.filter((row) => {
-              const text = row.textContent.toLowerCase();
-              return text.includes(query);
-            });
-            currentPage = 1;
-            updatePagination();
+            activeQuery = query;
+            applyFilters();
           };
 
           const debouncedFailuresSearch =
@@ -1434,14 +1555,23 @@
             if (lastFocusedTrigger && typeof lastFocusedTrigger.focus === "function") {
               lastFocusedTrigger.focus();
             }
-          }, 600);
+          }, 220);
         }
 
         tableBody.addEventListener("click", (e) => {
           const btn = e.target.closest(".view-error-btn");
-          if (!btn) return;
-          const errorHtml = btn.getAttribute("data-error-html");
-          openModal(errorHtml, btn);
+          if (btn) {
+            const errorHtml = btn.getAttribute("data-error-html");
+            openModal(errorHtml, btn);
+            return;
+          }
+          const row = e.target.closest(".failure-row");
+          if (row) {
+            const rowBtn = row.querySelector(".view-error-btn");
+            if (rowBtn) {
+              openModal(rowBtn.getAttribute("data-error-html"), rowBtn);
+            }
+          }
         });
 
         if (closeModal && modal) {
@@ -1503,12 +1633,19 @@
         const trendContainer = document.getElementById("trendChartContainer");
         if (trendContainer) {
           if (historyRuns.length <= 1) {
-            trendContainer.innerHTML = `<div class="absolute inset-0 flex flex-col items-center justify-center text-on-surface-variant p-4 text-center">
-              <span class="material-symbols-outlined text-4xl mb-2 text-primary/50" aria-hidden="true">show_chart</span>
-              <p class="text-sm font-display uppercase tracking-wider">Awaiting Historical Runs</p>
-              <p class="text-xs text-outline mt-1">Execute additional test runs to illuminate historical pass/fail trends.</p>
+            trendContainer.classList.remove("chart-wrap", "h-[250px]");
+            trendContainer.innerHTML = `<div class="flex flex-col sm:flex-row items-center justify-between gap-3 py-3 px-4 rounded-lg bg-surface-container-low/60 border border-outline-variant/40 text-on-surface-variant">
+              <div class="flex items-center gap-3">
+                <span class="material-symbols-outlined text-2xl text-primary/60 shrink-0" aria-hidden="true">show_chart</span>
+                <div>
+                  <p class="text-xs font-display uppercase tracking-wider text-on-surface">Awaiting Historical Runs</p>
+                  <p class="text-xs text-outline mt-0.5">Execute additional test runs to illuminate pass/fail trends over time.</p>
+                </div>
+              </div>
+              <span class="font-mono text-xs px-2.5 py-1 rounded bg-surface-container border border-outline-variant/50 text-on-surface-variant shrink-0">${historyRuns.length} / 2+ runs</span>
             </div>`;
           } else {
+            trendContainer.classList.add("chart-wrap", "h-[250px]");
             trendContainer.innerHTML =
               '<canvas id="overviewTrendChart" aria-label="Line chart of historical test runs" role="img"></canvas>';
             const ctxTrend = document

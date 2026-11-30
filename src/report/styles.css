@@ -246,6 +246,16 @@
         border: 1px solid rgba(46, 204, 113, 0.4);
         animation: ledPulseEmerald 3.2s ease-in-out infinite;
       }
+      .led-on-crimson {
+        background: radial-gradient(circle at 35% 35%, #ffffff 0%, #FCA5A5 45%, #E74C3C 100%);
+        border: 1px solid rgba(231, 76, 60, 0.45);
+        box-shadow: 0 0 6px rgba(231, 76, 60, 0.45);
+      }
+      .led-on-amber {
+        background: radial-gradient(circle at 35% 35%, #ffffff 0%, #FCD34D 45%, #F39C12 100%);
+        border: 1px solid rgba(243, 156, 18, 0.45);
+        box-shadow: 0 0 6px rgba(243, 156, 18, 0.35);
+      }
       .led-on-violet {
         background: radial-gradient(circle at 35% 35%, #ffffff 0%, #DDD6FE 45%, #8A4FFF 100%);
         border: 1px solid rgba(138, 79, 255, 0.4);

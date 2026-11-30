@@ -683,7 +683,7 @@ describe('generateHTML', () => {
       stats: { ...sampleK6Report.stats, duration: 5000 },
     };
     const html = generateHTML(samplePlaywrightReport, k6WithDuration);
-    expect(html).toContain('const durationColors = ["#8B5CF6","#FBBF24"];');
+    expect(html).toContain('const durationColors = ["#45A29E","#8A4FFF"];');
     expect(html).toContain('id="durationChartContainer"');
     expect(html).toContain('No Duration Telemetry');
     expect(html).toContain('formatChartSeconds');
@@ -694,5 +694,31 @@ describe('generateHTML', () => {
     const emptyHtml = generateHTML(emptyPlaywrightReport, null);
     expect(emptyHtml).toContain('const durationData = [];');
     expect(emptyHtml).not.toContain('__DURATION_COLORS__');
+  });
+
+  test('should render Overview health breakdown, history delta, status-aware coverage chips, and failure drawer filters', () => {
+    const history = {
+      runs: [
+        { date: '2025-01-01', total: 2, passed: 0, failed: 2, skipped: 0, duration: 100 },
+        { date: '2025-01-02', total: 2, passed: 1, failed: 1, skipped: 0, duration: 100 },
+      ],
+      tests: {},
+    };
+    const html = generateHTML(samplePlaywrightReport, sampleK6Report, history);
+
+    // Health breakdown & delta vs previous run
+    expect(html).toContain('1/2 Automated · 1/1 k6 Thresholds');
+    expect(html).toContain('+50% pass rate vs previous run');
+    expect(html).toContain('Inspect 3 Failure(s)');
+
+    // Interactive coverage chips with crimson LEDs on failing suites
+    expect(html).toContain('data-goto-tab="automated"');
+    expect(html).toContain('data-goto-tab="perf"');
+    expect(html).toContain('led-on-crimson');
+
+    // Failure drawer type filter & suite context
+    expect(html).toContain('id="failureTypeFilters"');
+    expect(html).toContain('data-failure-type="Automated"');
+    expect(html).toContain('data-failure-type="Performance"');
   });
 });

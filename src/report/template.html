@@ -537,6 +537,9 @@
                       aria-hidden="true"
                     ></span>
                     <span
+                      id="healthStatusText"
+                      data-health-status="__HEALTH_STATUS__"
+                      data-health-score="__HEALTH_SCORE__"
                       class="font-display text-xl font-bold tracking-wider"
                       style="color: __HEALTH_SCORE_COLOR_HEX__"
                       >__HEALTH_STATUS__</span
@@ -546,9 +549,23 @@
                     class="font-body-md text-on-surface-variant text-sm font-medium"
                     >__HEALTH_LABEL__</span
                   >
-                  <span class="font-mono text-outline text-xs mt-2"
-                    >Last run: __GENERATED_AT__</span
+                  <span class="font-mono text-on-surface-variant/90 text-xs mt-2"
+                    >__HEALTH_BREAKDOWN__</span
                   >
+                  <span class="font-mono __HEALTH_DELTA_COLOR__ text-xs mt-1"
+                    >__HEALTH_DELTA_TEXT__</span
+                  >
+                  <div class="mt-3 flex justify-center sm:justify-start __HEALTH_FAILURES_CTA_VISIBLE__">
+                    <a
+                      href="#globalFailureDrawer"
+                      id="btnJumpToFailures"
+                      class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-error/10 border border-error/35 text-error hover:bg-error/20 active:scale-[0.98] transition-all duration-300 font-label-caps text-xs uppercase tracking-wider"
+                    >
+                      <span class="material-symbols-outlined text-sm" aria-hidden="true">bug_report</span>
+                      <span>Inspect __TOTAL_FAILURES_COUNT__ Failure(s)</span>
+                      <span class="material-symbols-outlined text-sm" aria-hidden="true">arrow_downward</span>
+                    </a>
+                  </div>
                 </div>
               </div>
             </div>
@@ -630,12 +647,13 @@
 
         <!-- Failures Table (Global Failure Drawer) -->
         <section
-          class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden animate-fade-in-up delay-500"
+          id="globalFailureDrawer"
+          class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden animate-fade-in-up delay-500 scroll-mt-6"
         >
           <div
-            class="p-gutter border-b border-outline-variant flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            class="p-gutter border-b border-outline-variant flex flex-col lg:flex-row lg:items-center justify-between gap-3"
           >
-            <div class="flex items-center gap-3">
+            <div class="flex flex-wrap items-center gap-3">
               <h3
                 id="failuresTableHeading"
                 class="font-display text-lg font-semibold text-on-surface tracking-wide uppercase"
@@ -648,6 +666,37 @@
                 class="bg-error/15 text-error text-xs font-mono font-bold px-2.5 py-0.5 rounded-full border border-error/30 hidden"
                 >0</span
               >
+              <div
+                id="failureTypeFilters"
+                class="inline-flex items-center gap-1 p-0.5 rounded-lg bg-surface-container border border-outline-variant/60 hidden"
+                role="group"
+                aria-label="Filter failures by type"
+              >
+                <button
+                  type="button"
+                  data-failure-filter="all"
+                  aria-pressed="true"
+                  class="failure-type-btn px-2.5 py-1 rounded-md text-xs font-label-caps uppercase tracking-wider bg-primary/20 text-primary-container border border-primary/40 transition-colors"
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  data-failure-filter="Automated"
+                  aria-pressed="false"
+                  class="failure-type-btn px-2.5 py-1 rounded-md text-xs font-label-caps uppercase tracking-wider text-on-surface-variant hover:text-on-surface border border-transparent transition-colors"
+                >
+                  Automated
+                </button>
+                <button
+                  type="button"
+                  data-failure-filter="Performance"
+                  aria-pressed="false"
+                  class="failure-type-btn px-2.5 py-1 rounded-md text-xs font-label-caps uppercase tracking-wider text-on-surface-variant hover:text-on-surface border border-transparent transition-colors"
+                >
+                  Performance
+                </button>
+              </div>
             </div>
 
             <div class="flex items-center gap-2">
@@ -765,7 +814,7 @@
               Historical Trends
             </h3>
             <div
-              class="chart-wrap relative h-[250px] w-full"
+              class="relative w-full"
               id="trendChartContainer"
             >
               <!-- Canvas will go here -->
@@ -779,7 +828,7 @@
           data-expanded="true"
         >
           <div
-            class="flex items-center justify-between border-b border-outline-variant pb-2"
+            class="flex items-center justify-between gap-3 border-b border-outline-variant pb-2"
           >
             <h2
               class="font-display text-2xl font-bold text-on-surface tracking-wider uppercase flex-1"
@@ -804,6 +853,14 @@
                 >
               </button>
             </h2>
+            <button
+              type="button"
+              data-goto-tab="automated"
+              class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-outline-variant/60 bg-surface-container-low hover:border-primary/50 hover:text-primary-container text-on-surface-variant text-xs font-label-caps uppercase tracking-wider transition-colors"
+            >
+              <span>Open Tab</span>
+              <span class="material-symbols-outlined text-sm" aria-hidden="true">arrow_forward</span>
+            </button>
           </div>
           <div
             class="collapsible-content grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-gutter items-stretch pt-1"
@@ -866,7 +923,7 @@
               <div class="flex items-center justify-between">
                 <span
                   class="font-label-caps text-on-surface-variant text-xs uppercase"
-                  >Failure Rate</span
+                  >Failed &amp; Flaky</span
                 >
                 <span
                   class="material-symbols-outlined text-error text-lg"
@@ -877,12 +934,12 @@
               <p
                 class="font-display text-headline-lg text-error tabular-nums mt-2"
               >
-                <span class="counter" data-target="__FAILURE_RATE__">0</span>%
+                <span class="counter" data-target="__FAILED_TEST_CASES__">0</span>
               </p>
               <p
-                class="font-body-md text-on-surface-variant text-xs mt-auto pt-2"
+                class="font-mono text-on-surface-variant text-xs mt-auto pt-2"
               >
-                Automated cases corrupted
+                __FAILURE_RATE__% failed · __FLAKY_TEST_CASES__ flaky
               </p>
             </div>
             <div
@@ -910,9 +967,9 @@
                 >
               </p>
               <p
-                class="font-body-md text-on-surface-variant text-xs mt-auto pt-2"
+                class="font-mono text-on-surface-variant text-xs mt-auto pt-2"
               >
-                Total suite execution time
+                Avg __AVG_TEST_DURATION_DISPLAY__ / case
               </p>
             </div>
           </div>
@@ -924,7 +981,7 @@
           data-expanded="true"
         >
           <div
-            class="flex items-center justify-between border-b border-outline-variant pb-2"
+            class="flex items-center justify-between gap-3 border-b border-outline-variant pb-2"
           >
             <h2
               class="font-display text-2xl font-bold text-on-surface tracking-wider uppercase flex-1"
@@ -949,6 +1006,14 @@
                 >
               </button>
             </h2>
+            <button
+              type="button"
+              data-goto-tab="perf"
+              class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-outline-variant/60 bg-surface-container-low hover:border-primary/50 hover:text-primary-container text-on-surface-variant text-xs font-label-caps uppercase tracking-wider transition-colors"
+            >
+              <span>Open Tab</span>
+              <span class="material-symbols-outlined text-sm" aria-hidden="true">arrow_forward</span>
+            </button>
           </div>
           <div
             class="collapsible-content grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-gutter items-stretch pt-1"
@@ -1035,23 +1100,21 @@
               <div class="flex items-center justify-between">
                 <span
                   class="font-label-caps text-on-surface-variant text-xs uppercase"
-                  >Request Failure</span
+                  >P95 Latency</span
                 >
                 <span
-                  class="material-symbols-outlined text-error text-lg"
+                  class="material-symbols-outlined text-secondary text-lg"
                   aria-hidden="true"
-                  >error</span
+                  >speed</span
                 >
               </div>
               <p
-                class="font-display text-headline-lg text-error tabular-nums mt-2"
+                class="font-display text-headline-lg text-on-surface tabular-nums mt-2"
               >
-                <span class="counter" data-target="__REQUEST_FAILURE_RATE__"
-                  >0</span
-                >%
+                __K6_P95_DISPLAY__
               </p>
               <p class="font-mono text-on-surface-variant text-xs mt-auto pt-2">
-                __FAILED_REQUESTS__ failed requests
+                __K6_THROUGHPUT_DISPLAY__ · __K6_THRESHOLDS_SUMMARY__
               </p>
             </div>
           </div>
