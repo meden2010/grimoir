@@ -91,7 +91,7 @@ For AI agents supporting modular skills and plugin architectures:
   - [grimoir-parser-builder](file:///Users/saul.sosa/Desktop/Proyectos/grimoir/.agents/skills/grimoir-parser-builder/SKILL.md): Step-by-step runbook for adding or extending test parsers.
   - [grimoir-report-designer](file:///Users/saul.sosa/Desktop/Proyectos/grimoir/.agents/skills/grimoir-report-designer/SKILL.md): Runbook for editing report HTML/CSS/JS and live previewing.
   - [grimoir-compat-verifier](file:///Users/saul.sosa/Desktop/Proyectos/grimoir/.agents/skills/grimoir-compat-verifier/SKILL.md): Static audit and real multi-version Node execution procedures.
-  - [grimoir-brain](.agents/skills/grimoir-brain/SKILL.md): Operating and updating the persistent Obsidian Second Brain vault in `docs/` and `Grimoir Brain.md`.
+  - [grimoir-brain](.agents/skills/grimoir-brain/SKILL.md): Operating and updating the persistent Obsidian Second Brain vault in `~/Documents/Mi Baúl/YO/Proyectos/Grimoir/`.
 - **Specialized Roles (`.agents/plugins/grimoir-devkit/agents/`):**
   - [lifecycle-orchestrator](file:///Users/saul.sosa/Desktop/Proyectos/grimoir/.agents/plugins/grimoir-devkit/agents/lifecycle-orchestrator.md): Tech lead and end-to-end delivery pipeline orchestrator.
   - [product-planner](file:///Users/saul.sosa/Desktop/Proyectos/grimoir/.agents/plugins/grimoir-devkit/agents/product-planner.md): Feature specifications, acceptance criteria, and implementation planning.
@@ -183,11 +183,11 @@ Include in the prompt: the task, the files involved, the exact skills from 5.2, 
 
 ## 6. Obsidian Second Brain Workflow
 
-Grimoir maintains a persistent **Second Brain** as an Obsidian vault located at the repository root and `docs/`, with its central Map of Content (MOC) at `[[Grimoir Brain.md]]`.
+Grimoir maintains a persistent **Second Brain** inside the `Mi Baúl` Obsidian vault at `~/Documents/Mi Baúl/YO/Proyectos/Grimoir/`, with its central Map of Content (MOC) at `[[Grimoir Brain.md]]`.
 
 ### 6.1 Operating Rules for Agents
-- **Context Grounding**: Before starting major architectural changes or releases, consult `Grimoir Brain.md` and related notes in `docs/02_Arquitectura/`.
-- **Bug Post-Mortems**: Whenever fixing a non-trivial defect or regression (especially via `bug-triager`), log the root cause, symptom, solution, and regression test in `docs/04_Bitacora_Bugs/Bitacora de Postmortems.md`.
-- **Roadmap Updates**: When completing a feature, parser, or visual component, update status in `docs/01_Roadmap/Roadmap y Backlog.md`.
-- **Architectural Decisions**: When introducing new constraints, file contracts, or design choices, create an ADR in `docs/03_ADRs/`.
+- **Context Grounding**: Before starting major architectural changes or releases, consult `~/Documents/Mi Baúl/YO/Proyectos/Grimoir/Grimoir Brain.md` and related notes in `02_Arquitectura/`.
+- **Bug Post-Mortems**: Whenever fixing a non-trivial defect or regression (especially via `bug-triager`), log the root cause, symptom, solution, and regression test in `~/Documents/Mi Baúl/YO/Proyectos/Grimoir/04_Bitacora_Bugs/Bitacora de Postmortems.md`.
+- **Roadmap Updates**: When completing a feature, parser, or visual component, update status in `~/Documents/Mi Baúl/YO/Proyectos/Grimoir/01_Roadmap/Roadmap y Backlog.md`.
+- **Architectural Decisions**: When introducing new constraints, file contracts, or design choices, create an ADR in `~/Documents/Mi Baúl/YO/Proyectos/Grimoir/03_ADRs/`.
 - **Obsidian Conventions**: Always format notes with wikilinks (`[[Note Name]]`), valid Obsidian callouts (`> [!NOTE]`, `> [!TIP]`, `> [!WARNING]`), and relevant tags (`#grimoir/...`).
