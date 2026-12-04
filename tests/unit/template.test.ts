@@ -721,4 +721,115 @@ describe('generateHTML', () => {
     expect(html).toContain('data-failure-type="Automated"');
     expect(html).toContain('data-failure-type="Performance"');
   });
+
+  test('should render Vitest Unit Tests tab, Unit coverage chip, failure drawer integration, and escape XSS', () => {
+    const vitestReport = {
+      type: 'vitest' as const,
+      stats: {
+        total: 2,
+        passed: 1,
+        failed: 1,
+        flaky: 0,
+        skipped: 0,
+        suitesTotal: 1,
+        suitesPassed: 0,
+        suitesFailed: 1,
+        duration: 42,
+        successRate: 50,
+      },
+      suites: [
+        {
+          name: 'math.test.ts',
+          file: '/workspace/src/math.test.ts',
+          status: 'failed' as const,
+          duration: 42,
+          tests: [
+            {
+              title: 'adds numbers',
+              fullName: 'Math > adds numbers',
+              ancestorTitles: ['Math'],
+              status: 'passed' as const,
+              duration: 10,
+            },
+            {
+              title: '<script>alert(1)</script>',
+              fullName: 'Math > <script>alert(1)</script>',
+              ancestorTitles: ['Math'],
+              status: 'failed' as const,
+              duration: 32,
+              error: {
+                message: 'Expected 1 to be <img onerror=alert(1)>',
+                stack: 'AssertionError: <script>bad()</script>',
+              },
+              location: { line: 12, column: 4 },
+            },
+          ],
+        },
+      ],
+      warnings: [],
+    };
+
+    const html = generateHTML(samplePlaywrightReport, null, { runs: [], tests: {} }, null, vitestReport);
+
+    expect(html).toContain('id="tab-btn-unit"');
+    expect(html).toContain('id="tab-unit"');
+    expect(html).toContain('data-goto-tab="unit"');
+    expect(html).toContain('data-failure-type="Unit"');
+    expect(html).toContain('1/2 Automated · 1/2 Unit');
+    expect(html).toContain('math.test.ts');
+    expect(html).not.toContain('<script>alert(1)</script>');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).not.toContain('__UNIT_SECTION__');
+    expect(html).not.toContain('__UNIT_TAB_VISIBLE__');
+  });
+
+  test('should render cleanly when Playwright is null and compute global healthDelta from evaluated units', () => {
+    const vitestReport = {
+      type: 'vitest' as const,
+      stats: {
+        total: 4,
+        passed: 4,
+        failed: 0,
+        flaky: 0,
+        skipped: 0,
+        suitesTotal: 1,
+        suitesPassed: 1,
+        suitesFailed: 0,
+        duration: 1500,
+        successRate: 100,
+      },
+      suites: [
+        {
+          name: 'siilo.test.ts',
+          file: '/workspace/siilo.test.ts',
+          status: 'passed' as const,
+          duration: 1500,
+          tests: [
+            { title: 't1', fullName: 't1', ancestorTitles: [], status: 'passed' as const, duration: 1500 },
+          ],
+        },
+      ],
+      warnings: [],
+    };
+    const history = {
+      runs: [
+        { date: '2026-01-01', total: 0, passed: 0, failed: 0, skipped: 0, duration: 0, evaluatedTotal: 4, evaluatedPassed: 2 },
+        { date: '2026-01-02', total: 0, passed: 0, failed: 0, skipped: 0, duration: 0, evaluatedTotal: 4, evaluatedPassed: 4 },
+      ],
+      tests: {},
+    };
+
+    const html = generateHTML(null, null, history, null, vitestReport);
+    expect(html).toContain('4/4 Unit');
+    expect(html).toContain('+50% pass rate vs previous run');
+    expect(html).toContain('"Unit"');
+    expect(html).toContain('1.5');
+    expect(html).toContain('Unit Summary');
+    expect(html).toContain('Total Unit Tests');
+    expect(html).not.toContain('__UNIT_SUMMARY_SECTION__');
+    expect(html).not.toContain('__EXECUTION_BREAKDOWN__');
+    expect(html).not.toContain('__LIGHTHOUSE_OVERVIEW_SUBBLOCK__');
+    expect(html).not.toContain('__K6_CHECKS_CHART_JSON__');
+    expect(html).not.toContain('__K6_CHECKS_CHART_VISIBLE__');
+  });
 });

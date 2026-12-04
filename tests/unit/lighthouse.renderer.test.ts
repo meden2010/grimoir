@@ -353,8 +353,10 @@ describe('generateHTML Lighthouse integration & gating', () => {
     expect(html).not.toContain('No k6 thresholds configured');
     expect(html).toContain('HEALTHY');
 
-    // performanceRequestsVisible must be 'hidden' when k6 === null
-    expect(html).toMatch(/collapsible-section\s+hidden\s+animate-fade-in-up/);
+    // k6 sub-block is hidden when k6 === null, while Lighthouse Overview sub-block is rendered
+    expect(html).toContain('flex flex-col gap-2.5 hidden');
+    expect(html).toContain('Lighthouse · Frontend Web Vitals');
+    expect(html).toContain('data-goto-subtab="lighthouse"');
 
     // totalPerformanceScenarios includes lighthouse.summary.totalRuns (2)
     expect(html).toContain('data-target="2"');
@@ -368,10 +370,12 @@ describe('generateHTML Lighthouse integration & gating', () => {
     const lh = makePassingLighthouse();
     const html = generateHTML(passingPlaywright, sampleK6, { runs: [], tests: {} }, lh);
 
-    // 2 k6 scenarios + 2 Lighthouse runs = 4
-    expect(html).toContain('data-target="4"');
-    // k6 requests card is visible (not hidden)
-    expect(html).not.toMatch(/collapsible-section\s+hidden\s+animate-fade-in-up/);
+    // 2 k6 scenarios + 2 Lighthouse runs = 4 in Performance badge and breakdown
+    expect(html).toContain('>4</span><span class="font-body-md text-on-surface-variant text-xs ml-1">Performance</span>');
+    // Both k6 and Lighthouse sub-blocks are rendered inside Performance Summary
+    expect(html).toContain('k6 · Load Performance');
+    expect(html).toContain('Lighthouse · Frontend Web Vitals');
+    expect(html).not.toContain('flex flex-col gap-2.5 hidden');
   });
 
   test('renders duration: 0 Lighthouse failures as em-dash (—) in failure drawer', () => {

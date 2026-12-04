@@ -18,6 +18,7 @@
               initPerfChart();
               initPerfPhasesChart();
               initPerfHistoryChart();
+              initPerfChecksChart();
             }
             if (lhPanel && !lhPanel.hidden && typeof window.animateLighthouseGauge === "function") {
               window.animateLighthouseGauge();
@@ -164,9 +165,16 @@
             const jumpBtn = e.target.closest("[data-goto-tab]");
             if (!jumpBtn) return;
             const targetTab = jumpBtn.getAttribute("data-goto-tab");
+            const targetSubtab = jumpBtn.getAttribute("data-goto-subtab");
             const tabBtn = tabNav.querySelector(`button[data-tab="${targetTab}"]`);
             if (tabBtn && !tabBtn.classList.contains("hidden")) {
               activateTab(tabBtn, false);
+              if (targetSubtab) {
+                const subtabBtn = document.querySelector(`button[data-perf-subtab="${targetSubtab}"]`);
+                if (subtabBtn && !subtabBtn.classList.contains("hidden")) {
+                  subtabBtn.click();
+                }
+              }
               window.scrollTo({ top: 0, behavior: "smooth" });
             }
           });
@@ -1063,10 +1071,12 @@
         if (k6Runs.length < 2) {
           const baselineRun = k6Runs[0];
           const baselineSummary = baselineRun
-            ? `<div class="mt-2 inline-flex items-center gap-3 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-variant/60 text-xs font-mono text-on-surface">
+            ? `<div class="mt-2 inline-flex flex-wrap items-center justify-center gap-3 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-variant/60 text-xs font-mono text-on-surface">
                  <span>Baseline P95: <strong class="text-primary-container">${baselineRun.k6.p95LatencyMs !== null && baselineRun.k6.p95LatencyMs !== undefined ? escapeHtml(String(baselineRun.k6.p95LatencyMs)) + " ms" : "N/A"}</strong></span>
                  <span class="text-outline">•</span>
                  <span>Throughput: <strong class="text-secondary-container">${baselineRun.k6.throughputRps !== null && baselineRun.k6.throughputRps !== undefined ? escapeHtml(String(baselineRun.k6.throughputRps)) + " req/s" : "N/A"}</strong></span>
+                 <span class="text-outline">•</span>
+                 <span>Error Rate: <strong class="text-error">${baselineRun.k6.errorRatePercent !== null && baselineRun.k6.errorRatePercent !== undefined ? escapeHtml(String(baselineRun.k6.errorRatePercent)) + "%" : "N/A"}</strong></span>
                </div>`
             : "";
           container.innerHTML = `<div class="absolute inset-0 flex flex-col items-center justify-center text-on-surface-variant p-4 text-center">
@@ -1096,6 +1106,7 @@
 
         const p95Series = k6Runs.map((r) => r.k6.p95LatencyMs);
         const rpsSeries = k6Runs.map((r) => r.k6.throughputRps);
+        const errSeries = k6Runs.map((r) => r.k6.errorRatePercent ?? r.k6.errorRatePct ?? null);
 
         tabCharts.perfHistory = new Chart(ctx, {
           type: "line",
@@ -1124,6 +1135,19 @@
                 pointHoverRadius: 5,
                 borderWidth: 2,
                 borderDash: [5, 4],
+                fill: false,
+                tension: 0.35,
+              },
+              {
+                label: "Error Rate (%)",
+                data: errSeries,
+                yAxisID: "y2",
+                borderColor: "#E74C3C",
+                backgroundColor: "rgba(231, 76, 60, 0.14)",
+                pointBackgroundColor: "#FF6E6E",
+                pointHoverRadius: 5,
+                borderWidth: 2,
+                borderDash: [3, 3],
                 fill: false,
                 tension: 0.35,
               },
@@ -1198,6 +1222,101 @@
                   callback: (val) => `${val}/s`,
                 },
               },
+              y2: {
+                type: "linear",
+                display: true,
+                position: "right",
+                beginAtZero: true,
+                suggestedMax: 10,
+                grid: { drawOnChartArea: false },
+                ticks: {
+                  color: "#FF6E6E",
+                  font: { family: "JetBrains Mono", size: 11 },
+                  callback: (val) => `${val}%`,
+                },
+              },
+            },
+          },
+        });
+      }
+
+      function initPerfChecksChart() {
+        if (tabCharts.perfChecks) return;
+        const canvas = document.getElementById("perfChecksChart");
+        if (!canvas) return;
+
+        const checksItems =
+          typeof __K6_CHECKS_CHART_JSON__ !== "undefined" &&
+          Array.isArray(__K6_CHECKS_CHART_JSON__)
+            ? __K6_CHECKS_CHART_JSON__
+            : [];
+        if (checksItems.length === 0) return;
+
+        const ctx = canvas.getContext("2d");
+        const labels = checksItems.map((c) => c.name);
+        const failRates = checksItems.map((c) => c.failRate);
+        const barColors = checksItems.map((c) =>
+          c.failRate > 0 ? "rgba(231, 76, 60, 0.85)" : "rgba(46, 204, 113, 0.65)"
+        );
+        const borderColors = checksItems.map((c) =>
+          c.failRate > 0 ? "#FF6E6E" : "#2ECC71"
+        );
+
+        tabCharts.perfChecks = new Chart(ctx, {
+          type: "bar",
+          data: {
+            labels,
+            datasets: [
+              {
+                label: "Fail Rate (%)",
+                data: failRates,
+                backgroundColor: barColors,
+                borderColor: borderColors,
+                borderWidth: 1.5,
+                borderRadius: 6,
+                barPercentage: 0.62,
+              },
+            ],
+          },
+          options: {
+            ...tabChartOptions,
+            indexAxis: "y",
+            plugins: {
+              ...tabChartOptions.plugins,
+              legend: { display: false },
+              tooltip: {
+                ...tabChartOptions.plugins.tooltip,
+                callbacks: {
+                  label: (context) => {
+                    const item = checksItems[context.dataIndex];
+                    if (!item) return `${context.parsed.x}%`;
+                    const total = item.passes + item.fails;
+                    return [
+                      `Fail Rate: ${item.failRate}% (${item.fails.toLocaleString()} / ${total.toLocaleString()})`,
+                      `Pass Rate: ${item.passRate}% (${item.passes.toLocaleString()} ok)`,
+                    ];
+                  },
+                },
+              },
+            },
+            scales: {
+              x: {
+                beginAtZero: true,
+                suggestedMax: 100,
+                grid: { color: "rgba(138, 79, 255, 0.09)" },
+                ticks: {
+                  color: "#C4C9D4",
+                  font: { family: "JetBrains Mono", size: 11 },
+                  callback: (val) => `${val}%`,
+                },
+              },
+              y: {
+                grid: { display: false },
+                ticks: {
+                  color: "#F0ECE1",
+                  font: { family: "JetBrains Mono", size: 11 },
+                },
+              },
             },
           },
         });
@@ -1210,7 +1329,7 @@
           window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
         function resizeChartsInSection() {
-          [tabCharts.perf, tabCharts.perfPhases, tabCharts.perfHistory].forEach((c) => {
+          [tabCharts.perf, tabCharts.perfPhases, tabCharts.perfHistory, tabCharts.perfChecks].forEach((c) => {
             if (c && typeof c.resize === "function") {
               try {
                 c.resize();
@@ -4007,6 +4126,7 @@
                 if (typeof initPerfChart === "function") initPerfChart();
                 if (typeof initPerfPhasesChart === "function") initPerfPhasesChart();
                 if (typeof initPerfHistoryChart === "function") initPerfHistoryChart();
+                if (typeof initPerfChecksChart === "function") initPerfChecksChart();
               }
             }
 

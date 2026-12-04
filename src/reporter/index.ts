@@ -40,24 +40,42 @@ export default class GrimoirReporter implements Reporter {
     };
   }
 
-  onTestEnd(test: TestCase, result: TestResult) {
-    const suiteTitle = test.parent.title || 'Root';
-    const projectTitle = test.parent.project()?.name || '';
-    const suitePath = projectTitle ? `[${projectTitle}] ${suiteTitle}` : suiteTitle;
+  private resolveSuiteTitle(test: TestCase, projectTitle: string): string {
+    if (typeof test.titlePath === 'function') {
+      const parts = test
+        .titlePath()
+        .filter((part, idx, arr) => {
+          if (!part) return false;
+          if (idx === arr.length - 1 && part === test.title) return false;
+          if (projectTitle && part === projectTitle) return false;
+          return true;
+        });
+      if (parts.length > 0) {
+        return parts.join(' > ');
+      }
+    }
+    return test.parent?.title || 'Root';
+  }
 
-    let suite = this.suites.find(s => s.title === suitePath);
+  onTestEnd(test: TestCase, result: TestResult) {
+    const projectTitle = test.parent?.project()?.name || '';
+    const suiteTitle = this.resolveSuiteTitle(test, projectTitle);
+    const suitePath = projectTitle ? `[${projectTitle}] ${suiteTitle}` : suiteTitle;
+    const file = test.location?.file || '';
+
+    let suite = this.suites.find(s => s.title === suitePath && (s.file || '') === file);
     if (!suite) {
       suite = {
         title: suitePath,
-        file: test.location.file,
-        line: test.location.line,
-        column: test.location.column,
+        file,
+        line: test.location?.line,
+        column: test.location?.column,
         specs: []
       };
       this.suites.push(suite);
     }
 
-    let spec = suite.specs.find((s: any) => s.title === test.title);
+    let spec = suite.specs.find((s: any) => s.title === test.title && (s.id === test.id || !s.id));
     if (!spec) {
       spec = {
         title: test.title,
@@ -68,7 +86,8 @@ export default class GrimoirReporter implements Reporter {
           timeout: test.timeout,
           annotations: test.annotations,
           expectedStatus: test.expectedStatus,
-          projectId: test.parent.project()?.name || '',
+          status: result.status === 'passed' ? 'expected' : result.status === 'skipped' ? 'skipped' : 'unexpected',
+          projectId: projectTitle,
           projectName: projectTitle,
           results: []
         }]
@@ -90,12 +109,28 @@ export default class GrimoirReporter implements Reporter {
       steps: result.steps.map(s => this.processStep(s))
     };
 
-    spec.tests[0].results.push(testResultObj);
+    const resultsArr = spec.tests[0].results;
+    resultsArr.push(testResultObj);
+
+    const isLastOk = result.status === 'passed' || result.status === 'skipped';
+    const hadPriorFailure = resultsArr.some((r: any) =>
+      ['failed', 'timedOut', 'interrupted'].includes(r.status)
+    );
+    spec.ok = isLastOk;
+    if (result.status === 'passed' && hadPriorFailure) {
+      spec.tests[0].status = 'flaky';
+    } else if (result.status === 'passed') {
+      spec.tests[0].status = 'expected';
+    } else if (result.status === 'skipped') {
+      spec.tests[0].status = 'skipped';
+    } else {
+      spec.tests[0].status = 'unexpected';
+    }
   }
 
   onEnd() {
     const outputDir = path.dirname(this.outputFile);
-    if (!fs.existsSync(outputDir)) {
+    if (outputDir && !fs.existsSync(outputDir)) {
       fs.mkdirSync(outputDir, { recursive: true });
     }
 

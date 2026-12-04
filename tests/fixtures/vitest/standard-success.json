@@ -1,0 +1,57 @@
+{
+  "numTotalTestSuites": 2,
+  "numPassedTestSuites": 2,
+  "numFailedTestSuites": 0,
+  "numPendingTestSuites": 0,
+  "numTotalTests": 3,
+  "numPassedTests": 3,
+  "numFailedTests": 0,
+  "numPendingTests": 0,
+  "numTodoTests": 0,
+  "startTime": 1730000000000,
+  "success": true,
+  "testResults": [
+    {
+      "name": "/workspace/src/utils/math.test.ts",
+      "status": "passed",
+      "startTime": 1730000000100,
+      "endTime": 1730000000245,
+      "message": "",
+      "assertionResults": [
+        {
+          "ancestorTitles": ["MathUtils", "add"],
+          "fullName": "MathUtils add should sum two positive integers",
+          "status": "passed",
+          "title": "should sum two positive integers",
+          "duration": 4.25,
+          "failureMessages": []
+        },
+        {
+          "ancestorTitles": ["MathUtils", "divide"],
+          "fullName": "MathUtils divide should throw on division by zero",
+          "status": "passed",
+          "title": "should throw on division by zero",
+          "duration": 2.1,
+          "failureMessages": []
+        }
+      ]
+    },
+    {
+      "name": "/workspace/src/utils/format.test.ts",
+      "status": "passed",
+      "startTime": 1730000000300,
+      "endTime": 1730000000380,
+      "message": "",
+      "assertionResults": [
+        {
+          "ancestorTitles": ["formatDuration"],
+          "fullName": "formatDuration formats milliseconds under 1s",
+          "status": "passed",
+          "title": "formats milliseconds under 1s",
+          "duration": 1.5,
+          "failureMessages": []
+        }
+      ]
+    }
+  ]
+}

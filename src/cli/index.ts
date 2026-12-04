@@ -2,12 +2,13 @@
 
 import { Command } from 'commander';
 import { readFileSync, mkdirSync, watch, existsSync, rmSync, realpathSync, readdirSync, statSync, promises as fsPromises } from 'fs';
-import { join, basename, resolve, parse } from 'path';
+import { join, basename, resolve, parse, dirname, extname, isAbsolute, sep } from 'path';
 import { createServer, IncomingMessage, ServerResponse } from 'http';
 import { spawn } from 'child_process';
 import { parsePlaywright, PlaywrightReport, PlaywrightSuite } from '../parsers/playwright.parser';
 import { parseK6, K6Report } from '../parsers/k6.parser';
 import { parseLighthouse, LighthouseReport, LighthouseThresholdsConfig } from '../parsers/lighthouse.parser';
+import { parseVitest, VitestReport } from '../parsers/vitest.parser';
 import { generateHTML } from '../report/template';
 import { truncateString } from '../utils/string.util';
 import { Logger } from '../utils/logger.util';
@@ -19,6 +20,8 @@ export interface HistoricalRun {
   failed: number;
   skipped: number;
   duration: number;
+  evaluatedTotal?: number;
+  evaluatedPassed?: number;
   k6?: {
     p95LatencyMs: number | null;
     avgLatencyMs: number | null;
@@ -29,6 +32,13 @@ export interface HistoricalRun {
     avgScore: number | null;
     worstScore: number | null;
     runCount: number;
+  };
+  vitest?: {
+    total: number;
+    passed: number;
+    failed: number;
+    skipped: number;
+    duration: number;
   };
 }
 
@@ -61,11 +71,13 @@ interface GenerateOptions {
   host: string;
   lighthouse?: string;
   lhThresholds?: string;
+  vitest?: string;
 }
 
 export interface BuildReportOptions {
   lighthousePath?: string;
   lhThresholdsPath?: string;
+  vitestPath?: string;
 }
 
 interface CleanOptions {
@@ -272,6 +284,103 @@ const discoverLighthouseInputs = (
   return { inputs: lhrInputs, found: lhrInputs.length > 0 };
 };
 
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.webm': 'video/webm',
+  '.mp4': 'video/mp4',
+  '.zip': 'application/zip',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+const isPathWithinRoots = (candidatePath: string, allowedRoots: string[]): boolean => {
+  let realTarget: string;
+  try {
+    realTarget = realpathSync(candidatePath);
+  } catch {
+    return false;
+  }
+
+  for (const root of allowedRoots) {
+    let realRoot: string;
+    try {
+      realRoot = realpathSync(root);
+    } catch {
+      continue;
+    }
+    const prefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`;
+    if (realTarget === realRoot || realTarget.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+export const createReportRequestHandler = (reportFilePath: string) => {
+  const resolvedReport = resolve(reportFilePath);
+  const baseDir = dirname(resolvedReport);
+
+  return (req: IncomingMessage, res: ServerResponse): void => {
+    const rawUrl = req.url || '/';
+    const queryIdx = rawUrl.indexOf('?');
+    const rawPathname = queryIdx >= 0 ? rawUrl.slice(0, queryIdx) : rawUrl;
+
+    let decodedPathname: string;
+    try {
+      decodedPathname = decodeURIComponent(rawPathname);
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+      res.end('Bad Request');
+      return;
+    }
+
+    const isRoot = decodedPathname === '/' || decodedPathname === '' || decodedPathname === `/${basename(resolvedReport)}`;
+    const candidatePath = isRoot
+      ? resolvedReport
+      : resolve(baseDir, decodedPathname.replace(/^\/+/, ''));
+
+    if (!existsSync(candidatePath)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+      res.end('Not Found');
+      return;
+    }
+
+    if (!isPathWithinRoots(candidatePath, [baseDir])) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+      res.end('Forbidden');
+      return;
+    }
+
+    try {
+      if (!statSync(candidatePath).isFile()) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+        res.end('Not Found');
+        return;
+      }
+      const ext = extname(candidatePath).toLowerCase();
+      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      const content = readFileSync(candidatePath);
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(content);
+    } catch {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+      res.end('Internal Server Error');
+    }
+  };
+};
+
 export const buildReport = async (
   inputPath: string,
   outputPath: string,
@@ -283,60 +392,82 @@ export const buildReport = async (
   }
 
   const playwrightPath: string = join(inputPath, 'playwright-results.json');
-  const playwrightRaw: Record<string, unknown> = JSON.parse(readFileSync(playwrightPath, 'utf-8')) as Record<string, unknown>;
+  let playwrightRaw: Record<string, unknown> | null = null;
+  let playwrightReport: PlaywrightReport | null = null;
 
-  const dataDir = join(outputPath, 'data');
-  if (!existsSync(dataDir)) {
-    mkdirSync(dataDir, { recursive: true });
-  }
+  if (existsSync(playwrightPath)) {
+    playwrightRaw = JSON.parse(readFileSync(playwrightPath, 'utf-8')) as Record<string, unknown>;
 
-  const processAttachments = async (suites: PlaywrightSuite[]): Promise<void> => {
-    const copyPromises: Promise<void>[] = [];
-    let counter = 0; // to ensure unique filenames in fast concurrent loop
+    const dataDir = join(outputPath, 'data');
+    let dataDirCreated = false;
+    const allowedAttachmentRoots = [resolve(inputPath), resolve(process.cwd())];
 
-    const processSuite = (suite: PlaywrightSuite) => {
-      const attachments = (suite.specs || [])
-        .flatMap((spec: any) => spec.tests || [])
-        .flatMap((test: any) => test.results || [])
-        .flatMap((result: any) => result.attachments || []);
+    const processAttachments = async (suites: PlaywrightSuite[]): Promise<void> => {
+      const copyPromises: Promise<void>[] = [];
+      let counter = 0; // to ensure unique filenames in fast concurrent loop
 
-      for (const attachment of attachments) {
-        if (attachment.path) {
-          const p = attachment.path;
-          copyPromises.push(
-            (async () => {
-              try {
-                // ⚡ Bolt: Async file check and copy to avoid blocking the event loop on deep nested attachments
-                await fsPromises.access(p);
-              } catch {
-                // File does not exist or cannot be accessed, ignore
-                return;
-              }
-              const fileName = `${Date.now()}-${counter++}-${basename(p)}`;
-              const destPath = join(dataDir, fileName);
-              await fsPromises.copyFile(p, destPath);
-              attachment.path = `./data/${fileName}`;
-            })()
-          );
+      const processSuite = (suite: PlaywrightSuite) => {
+        if (!suite || typeof suite !== 'object') return;
+        const attachments = (suite.specs || [])
+          .flatMap((spec: any) => spec?.tests || [])
+          .flatMap((test: any) => test?.results || [])
+          .flatMap((result: any) => result?.attachments || []);
+
+        for (const attachment of attachments) {
+          if (attachment && typeof attachment.path === 'string' && attachment.path.trim().length > 0) {
+            const rawPath = attachment.path.trim();
+            const candidatePath = isAbsolute(rawPath)
+              ? rawPath
+              : existsSync(resolve(inputPath, rawPath))
+                ? resolve(inputPath, rawPath)
+                : resolve(process.cwd(), rawPath);
+
+            copyPromises.push(
+              (async () => {
+                try {
+                  // ⚡ Bolt: Async file check and copy to avoid blocking the event loop on deep nested attachments
+                  await fsPromises.access(candidatePath);
+                } catch {
+                  // File does not exist or cannot be accessed, ignore
+                  return;
+                }
+                if (!isPathWithinRoots(candidatePath, allowedAttachmentRoots)) {
+                  Logger.warn(`Skipping attachment outside allowed workspace/input directory: ${rawPath}`);
+                  delete attachment.path;
+                  return;
+                }
+                if (!dataDirCreated) {
+                  mkdirSync(dataDir, { recursive: true });
+                  dataDirCreated = true;
+                }
+                const fileName = `${Date.now()}-${counter++}-${basename(candidatePath)}`;
+                const destPath = join(dataDir, fileName);
+                await fsPromises.copyFile(candidatePath, destPath);
+                attachment.path = `./data/${fileName}`;
+              })()
+            );
+          }
+        }
+
+        if (Array.isArray(suite.suites)) {
+          for (const childSuite of suite.suites) {
+            processSuite(childSuite);
+          }
+        }
+      };
+
+      if (Array.isArray(suites)) {
+        for (const suite of suites) {
+          processSuite(suite);
         }
       }
 
-      if (suite.suites) {
-        for (const childSuite of suite.suites) {
-          processSuite(childSuite);
-        }
-      }
+      await Promise.all(copyPromises);
     };
 
-    for (const suite of suites) {
-      processSuite(suite);
-    }
-
-    await Promise.all(copyPromises);
-  };
-  await processAttachments((playwrightRaw['suites'] as PlaywrightSuite[]) || []);
-
-  const playwrightReport: PlaywrightReport = parsePlaywright(playwrightRaw);
+    await processAttachments((playwrightRaw['suites'] as PlaywrightSuite[]) || []);
+    playwrightReport = parsePlaywright(playwrightRaw);
+  }
 
   const k6Path: string = join(inputPath, 'k6-results.json');
   let k6Report: K6Report | null = null;
@@ -350,6 +481,28 @@ export const buildReport = async (
   let lighthouseReport: LighthouseReport | null = null;
   if (discoveredLh.found || options?.lighthousePath !== undefined) {
     lighthouseReport = parseLighthouse(discoveredLh.inputs, lhThresholds);
+  }
+
+  let vitestReport: VitestReport | null = null;
+  if (options?.vitestPath !== undefined) {
+    const resolvedVitestPath = resolve(options.vitestPath);
+    if (!existsSync(resolvedVitestPath)) {
+      throw new Error(`Vitest input path not found: ${resolvedVitestPath}`);
+    }
+    const vitestRaw: unknown = JSON.parse(readFileSync(resolvedVitestPath, 'utf-8'));
+    vitestReport = parseVitest(vitestRaw);
+  } else {
+    const vitestPath: string = join(inputPath, 'vitest-results.json');
+    if (existsSync(vitestPath)) {
+      const vitestRaw: unknown = JSON.parse(readFileSync(vitestPath, 'utf-8'));
+      vitestReport = parseVitest(vitestRaw);
+    }
+  }
+
+  if (!playwrightReport && !k6Report && !lighthouseReport && !vitestReport) {
+    throw new Error(
+      `No test results found in "${inputPath}". Expected at least one of: playwright-results.json, k6-results.json, lighthouse*.json, or vitest-results.json (or pass --lighthouse / --vitest).`
+    );
   }
 
   // --- History Management ---
@@ -374,13 +527,27 @@ export const buildReport = async (
     }
   }
 
+  const pwStats = playwrightReport?.stats ?? { total: 0, passed: 0, failed: 0, skipped: 0, duration: 0 };
+  const evaluatedTotal =
+    pwStats.total +
+    (vitestReport ? vitestReport.stats.total : 0) +
+    (k6Report?.thresholds ? k6Report.thresholds.total : 0) +
+    (lighthouseReport ? lighthouseReport.summary.totalRuns : 0);
+  const evaluatedPassed =
+    pwStats.passed +
+    (vitestReport ? vitestReport.stats.passed : 0) +
+    (k6Report?.thresholds ? k6Report.thresholds.passed : 0) +
+    (lighthouseReport ? lighthouseReport.summary.passedRuns : 0);
+
   const currentRun: HistoricalRun = {
     date: new Date().toISOString(),
-    total: playwrightReport.stats.total,
-    passed: playwrightReport.stats.passed,
-    failed: playwrightReport.stats.failed,
-    skipped: playwrightReport.stats.skipped,
-    duration: playwrightReport.stats.duration,
+    total: pwStats.total,
+    passed: pwStats.passed,
+    failed: pwStats.failed,
+    skipped: pwStats.skipped,
+    duration: pwStats.duration,
+    evaluatedTotal,
+    evaluatedPassed,
     ...(k6Report ? {
       k6: {
         p95LatencyMs: k6Report.metrics.p95LatencyMs ?? null,
@@ -394,6 +561,15 @@ export const buildReport = async (
         avgScore: lighthouseReport.summary.avgPerformanceScore,
         worstScore: lighthouseReport.summary.worstPerformanceScore,
         runCount: lighthouseReport.summary.totalRuns,
+      }
+    } : {}),
+    ...(vitestReport ? {
+      vitest: {
+        total: vitestReport.stats.total,
+        passed: vitestReport.stats.passed,
+        failed: vitestReport.stats.failed,
+        skipped: vitestReport.stats.skipped,
+        duration: vitestReport.stats.duration,
       }
     } : {}),
   };
@@ -457,22 +633,29 @@ export const buildReport = async (
     }
   };
 
-  recordTestHistory((playwrightRaw['suites'] as PlaywrightSuite[]) || []);
+  if (playwrightRaw) {
+    recordTestHistory((playwrightRaw['suites'] as PlaywrightSuite[]) || []);
+  }
 
   // ⚡ Bolt: Use async writing to avoid blocking event loop when saving large history
   await fsPromises.writeFile(historyPath, JSON.stringify(historyData, null, 2), 'utf-8');
 
-  const html: string = generateHTML(playwrightReport, k6Report, historyData, lighthouseReport);
+  const html: string = generateHTML(playwrightReport, k6Report, historyData, lighthouseReport, vitestReport);
   const tempHtmlPath = join(outputPath, `index.html.tmp.${Date.now()}`);
   await fsPromises.writeFile(tempHtmlPath, html, 'utf-8');
   await fsPromises.rename(tempHtmlPath, join(outputPath, 'index.html'));
 
-  Logger.info(`\n✅ Playwright Results:`);
-  Logger.info(`   Total:   ${playwrightReport.stats.total}`);
-  Logger.info(`   Passed:  ${playwrightReport.stats.passed}`);
-  Logger.info(`   Failed:  ${playwrightReport.stats.failed}`);
-  Logger.info(`   Skipped: ${playwrightReport.stats.skipped}`);
-  Logger.info(`   Duration: ${playwrightReport.stats.duration}ms`);
+  if (playwrightReport) {
+    Logger.info(`\n✅ Playwright Results:`);
+    Logger.info(`   Total:   ${playwrightReport.stats.total}`);
+    Logger.info(`   Passed:  ${playwrightReport.stats.passed}`);
+    Logger.info(`   Failed:  ${playwrightReport.stats.failed}`);
+    if ((playwrightReport.stats.flaky ?? 0) > 0) {
+      Logger.info(`   Flaky:   ${playwrightReport.stats.flaky}`);
+    }
+    Logger.info(`   Skipped: ${playwrightReport.stats.skipped}`);
+    Logger.info(`   Duration: ${playwrightReport.stats.duration}ms`);
+  }
 
   if (k6Report) {
     Logger.info(`\n🔮 k6 Performance (v1):`);
@@ -504,6 +687,19 @@ export const buildReport = async (
     }
   }
 
+  if (vitestReport) {
+    Logger.info(`\n🧪 Vitest Unit Tests:`);
+    Logger.info(`   Suites:  ${vitestReport.stats.suitesTotal} (${vitestReport.stats.suitesPassed} passed, ${vitestReport.stats.suitesFailed} failed)`);
+    Logger.info(`   Total:   ${vitestReport.stats.total}`);
+    Logger.info(`   Passed:  ${vitestReport.stats.passed}`);
+    Logger.info(`   Failed:  ${vitestReport.stats.failed}`);
+    Logger.info(`   Skipped: ${vitestReport.stats.skipped}`);
+    Logger.info(`   Duration: ${vitestReport.stats.duration}ms`);
+    if (vitestReport.warnings.length > 0) {
+      Logger.info(`   ⚠️ Warnings:   ${vitestReport.warnings.join(' | ')}`);
+    }
+  }
+
   return html;
 };
 
@@ -524,8 +720,8 @@ export const createProgram = (): Command => {
   prog
     .command('generate')
     .description('Generate a unified test report')
-    .requiredOption('-i, --input <path>', 'Path to the folder containing test results')
-    .requiredOption('-o, --output <path>', 'Path where the report will be generated')
+    .option('-i, --input <path>', 'Path to the folder containing test results', './test-results')
+    .option('-o, --output <path>', 'Path where the report will be generated', './grimoir-report')
     .option('-p, --port <number>', 'Port to serve the report', '8080')
     .option('-H, --host <string>', 'Host to bind the server to', '127.0.0.1')
     .option('-c, --clean', 'Clean previous execution history before generating report')
@@ -533,32 +729,30 @@ export const createProgram = (): Command => {
     .option('-w, --watch', 'Watch input folder and regenerate on changes')
     .option('--lighthouse <path>', 'Path to a Lighthouse JSON file or directory (overrides auto-discovery)')
     .option('--lh-thresholds <path>', 'Path to a JSON file defining custom Lighthouse performance thresholds')
+    .option('--vitest <path>', 'Path to a Vitest JSON file (overrides auto-discovery)')
     .action(async (options: GenerateOptions): Promise<void> => {
       Logger.info(`📖 Grimoir - Generating report...`);
 
       const buildOpts: BuildReportOptions = {
         lighthousePath: options.lighthouse,
         lhThresholdsPath: options.lhThresholds,
+        vitestPath: options.vitest,
       };
       await buildReport(options.input, options.output, !!options.clean, buildOpts);
 
       Logger.info(`\n🔮 Report saved at: ${join(options.output, 'index.html')}`);
 
+      const isCI = process.env.CI === 'true' || process.env.CI === '1';
+      if (options.serve && isCI) {
+        Logger.info(`ℹ️  CI environment detected — skipping preview server.`);
+        return;
+      }
+
       // Start local server
       if (options.serve) {
         const port: number = parseInt(options.port, 10);
         const reportFile: string = join(options.output, 'index.html');
-
-        const requestHandler = (_req: IncomingMessage, res: ServerResponse): void => {
-          try {
-            const content: string = readFileSync(reportFile, 'utf-8');
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-            res.end(content);
-          } catch {
-            res.writeHead(500);
-            res.end('Report not found');
-          }
-        };
+        const requestHandler = createReportRequestHandler(reportFile);
 
         const server = createServer(requestHandler);
 
@@ -612,13 +806,13 @@ export const createProgram = (): Command => {
     .option('-p, --port <number>', 'Port to serve the report', '8080')
     .option('-H, --host <string>', 'Host to bind the server to', '127.0.0.1')
     .action((options: ServeOptions): void => {
-      const html: string = readFileSync(options.file, 'utf-8');
+      const targetFile = resolve(options.file);
+      if (!existsSync(targetFile)) {
+        throw new Error(`Report file not found: ${targetFile}`);
+      }
       const port: number = parseInt(options.port, 10);
 
-      const server = createServer((_req: IncomingMessage, res: ServerResponse): void => {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(html);
-      });
+      const server = createServer(createReportRequestHandler(targetFile));
 
       server.listen(port, options.host, () => {
         const url = formatServerUrl(options.host, port);

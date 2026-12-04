@@ -160,6 +160,61 @@ describe('GrimoirReporter', () => {
     expect(skippedSuite.specs[0].ok).toBe(true); // passed or skipped is ok
     expect(skippedSuite.specs[0].tests[0].results[0].status).toBe('skipped');
   });
+
+  test('onTestEnd should update spec.ok and mark flaky on passing retry, and isolate same-named suites across files', () => {
+    const flakyTest: any = {
+      title: 'Flaky Checkout',
+      id: 'id-flaky',
+      titlePath: () => ['', 'chromium', 'Checkout', 'Payment', 'Flaky Checkout'],
+      location: { file: 'checkout-a.spec.ts', line: 10, column: 1 },
+      parent: {
+        title: 'Payment',
+        project: () => ({ name: 'chromium' })
+      }
+    };
+
+    const otherFileSameDescribe: any = {
+      title: 'Other Test',
+      id: 'id-other',
+      titlePath: () => ['', 'chromium', 'Checkout', 'Payment', 'Other Test'],
+      location: { file: 'checkout-b.spec.ts', line: 5, column: 1 },
+      parent: {
+        title: 'Payment',
+        project: () => ({ name: 'chromium' })
+      }
+    };
+
+    reporter.onTestEnd(flakyTest, {
+      status: 'failed',
+      duration: 50,
+      retry: 0,
+      startTime: new Date('2025-01-01T00:00:00.000Z'),
+      steps: []
+    } as any);
+
+    reporter.onTestEnd(flakyTest, {
+      status: 'passed',
+      duration: 40,
+      retry: 1,
+      startTime: new Date('2025-01-01T00:00:01.000Z'),
+      steps: []
+    } as any);
+
+    reporter.onTestEnd(otherFileSameDescribe, {
+      status: 'passed',
+      duration: 20,
+      retry: 0,
+      startTime: new Date('2025-01-01T00:00:02.000Z'),
+      steps: []
+    } as any);
+
+    const suites = (reporter as any).suites;
+    expect(suites).toHaveLength(2);
+    expect(suites[0].title).toBe('[chromium] Checkout > Payment');
+    expect(suites[0].specs[0].ok).toBe(true);
+    expect(suites[0].specs[0].tests[0].status).toBe('flaky');
+    expect(suites[1].file).toBe('checkout-b.spec.ts');
+  });
 });
 describe('GrimoirReporter - onEnd', () => {
   let reporter: GrimoirReporter;

@@ -3,8 +3,15 @@ import { join } from 'path';
 import { PlaywrightReport, PlaywrightSuite, PlaywrightSpec } from '../parsers/playwright.parser';
 import { K6Report } from '../parsers/k6.parser';
 import { LighthouseReport } from '../parsers/lighthouse.parser';
+import { VitestReport } from '../parsers/vitest.parser';
 import { escapeHtml, SafeString, safe, generateTableWrapper } from './html.util';
 import { renderLighthouseSection } from './lighthouse.renderer';
+import { renderUnitSection } from './unit.renderer';
+import {
+  renderExecutionBreakdown,
+  renderUnitSummarySection,
+  renderLighthouseOverviewSubblock,
+} from './overview.renderer';
 
 interface Placeholders {
   [key: string]: string | number | SafeString;
@@ -92,7 +99,7 @@ const formatDuration = (ms: number | null | undefined): string => {
 };
 
 export interface Failure {
-  type: 'Automated' | 'Performance';
+  type: 'Automated' | 'Performance' | 'Unit';
   suite: string;
   test: string;
   error: string;
@@ -103,11 +110,12 @@ export interface Failure {
 
 // ⚡ Bolt Optimization: Replaced chained .filter().map() with a single for loop to avoid intermediate array allocations.
 export const buildFailures = (
-  playwright: PlaywrightReport,
+  playwright: PlaywrightReport | null,
   k6: K6Report | null,
-  lighthouse: LighthouseReport | null = null
+  lighthouse: LighthouseReport | null = null,
+  vitest: VitestReport | null = null
 ): Failure[] => {
-  const rows = extractAutomatedRows(playwright.suites);
+  const rows = playwright ? extractAutomatedRows(playwright.suites) : [];
   const automatedFailures: Failure[] = [];
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -209,7 +217,27 @@ export const buildFailures = (
     }
   }
 
-  return [...automatedFailures, ...performanceFailures];
+  const unitFailures: Failure[] = [];
+  if (vitest && Array.isArray(vitest.suites)) {
+    for (const suite of vitest.suites) {
+      for (const test of suite.tests) {
+        if (test.status === 'failed') {
+          unitFailures.push({
+            type: 'Unit' as const,
+            suite: suite.name,
+            test: test.fullName || test.title,
+            error: stripAnsi(test.error?.stack || test.error?.message || 'Unit test failed'),
+            location: test.location
+              ? { file: suite.file, line: test.location.line, column: test.location.column }
+              : undefined,
+            duration: test.duration,
+          });
+        }
+      }
+    }
+  }
+
+  return [...automatedFailures, ...performanceFailures, ...unitFailures];
 };
 
 const generateFailureRows = (failures: Failure[]): string => {
@@ -226,8 +254,14 @@ const generateFailureRows = (failures: Failure[]): string => {
   return failures.map(({ type, suite, test, error, location, snippet, duration }, index) => {
     const typeColor = type === 'Automated'
       ? 'bg-primary/15 text-primary-container border-primary/35'
-      : 'bg-secondary/10 text-secondary border-secondary/30';
-    const dotColor = type === 'Automated' ? 'bg-primary' : 'bg-secondary';
+      : type === 'Unit'
+        ? 'bg-purple-500/15 text-purple-300 border-purple-500/35'
+        : 'bg-secondary/10 text-secondary border-secondary/30';
+    const dotColor = type === 'Automated'
+      ? 'bg-primary'
+      : type === 'Unit'
+        ? 'bg-purple-400'
+        : 'bg-secondary';
     const durationText = duration > 0 ? formatDuration(duration) : '—';
     const typeLabel = type === 'Automated' ? 'Automated' : type;
 
@@ -361,49 +395,6 @@ const extractAutomatedRows = (suites: PlaywrightSuite[], parentTitle = '', rows:
   return rows;
 };
 
-const generateAutomatedTestRows = (playwright: PlaywrightReport): string => {
-  const rows = extractAutomatedRows(playwright.suites);
-  
-  if (rows.length === 0) {
-    return `
-      <tr>
-        <td colspan="4" class="p-gutter text-center text-on-surface-variant font-body-md text-sm">
-          No automated tests executed
-        </td>
-      </tr>`;
-  }
-
-  return rows.map((row) => {
-    let statusBadge = '';
-    let statusClass = '';
-    
-    switch (row.status) {
-      case 'passed':
-        statusBadge = '<span class="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-950/40 text-emerald-400 text-xs font-bold rounded-full border border-emerald-500/30"><span class="w-1.5 h-1.5 bg-emerald-400 rounded-full" aria-hidden="true"></span><span class="visually-hidden">Status: </span>Passed</span>';
-        break;
-      case 'failed':
-        statusBadge = '<span class="inline-flex items-center gap-1 px-2 py-0.5 bg-error/10 text-error text-xs font-bold rounded-full border border-error/30"><span class="w-1.5 h-1.5 bg-error rounded-full" aria-hidden="true"></span><span class="visually-hidden">Status: </span>Failed</span>';
-        statusClass = 'hover:bg-error/5';
-        break;
-      case 'flaky':
-        statusBadge = '<span class="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-950/40 text-amber-400 text-xs font-bold rounded-full border border-amber-500/30"><span class="w-1.5 h-1.5 bg-amber-400 rounded-full" aria-hidden="true"></span><span class="visually-hidden">Status: </span>Flaky</span>';
-        break;
-      case 'skipped':
-        statusBadge = '<span class="inline-flex items-center gap-1 px-2 py-0.5 bg-surface-container text-outline text-xs font-bold rounded-full border border-outline-variant"><span class="w-1.5 h-1.5 bg-outline rounded-full" aria-hidden="true"></span><span class="visually-hidden">Status: </span>Skipped</span>';
-        break;
-    }
-
-    return `
-      <tr class="border-b border-outline-variant/30 hover:bg-surface-container/30 transition-colors duration-500 ${statusClass}">
-        <td class="p-gutter font-mono text-xs text-outline max-w-[200px] truncate" title="${escapeHtml(row.suite)}">${escapeHtml(row.suite)}</td>
-        <td class="p-gutter font-body-md text-sm text-on-surface font-medium">${escapeHtml(row.test)}</td>
-        <td class="p-gutter">${statusBadge}</td>
-        <td class="p-gutter font-mono text-sm text-on-surface-variant text-right">${formatDuration(row.duration)}</td>
-      </tr>`;
-  }).join('');
-};
-
-
 export const generateK6EndpointsTable = (k6: K6Report | null): string => {
   if (!k6 || !k6.endpoints || k6.endpoints.length === 0) {
     return '';
@@ -492,12 +483,13 @@ type CoverageStatus = 'passed' | 'failed' | 'warning' | 'inactive';
 const generateCoverageChips = (
   automatedStatus: CoverageStatus,
   performanceStatus: CoverageStatus,
+  unitStatus: CoverageStatus = 'inactive'
 ): string => {
   const types: Array<{ label: string; status: CoverageStatus; tab?: string }> = [
     { label: 'Automated', status: automatedStatus, tab: 'automated' },
     { label: 'Performance', status: performanceStatus, tab: 'perf' },
     { label: 'API', status: 'inactive' },
-    { label: 'Unit', status: 'inactive' },
+    { label: 'Unit', status: unitStatus, tab: 'unit' },
   ];
 
   const statusConfig: Record<CoverageStatus, { led: string; border: string; text: string; titleSuffix: string }> = {
@@ -546,11 +538,22 @@ const generateCoverageChips = (
 };
 
 export const generateHTML = (
-  playwright: PlaywrightReport,
+  playwright: PlaywrightReport | null,
   k6: K6Report | null,
   history: any = { runs: [], tests: {} },
-  lighthouse: LighthouseReport | null = null
+  lighthouse: LighthouseReport | null = null,
+  vitest: VitestReport | null = null
 ): string => {
+  const pwStats = playwright?.stats ?? {
+    total: 0,
+    passed: 0,
+    failed: 0,
+    flaky: 0,
+    skipped: 0,
+    duration: 0,
+  };
+  const pwSuites = playwright?.suites ?? [];
+
   const k6Stats = k6?.stats ?? {
     totalRequests: 0,
     failedRequests: 0,
@@ -561,15 +564,17 @@ export const generateHTML = (
   };
 
   // Test-case metrics are based on Playwright Automated test results.
-  const totalTestCases: number = playwright.stats.total;
-  const passedTestCases: number = playwright.stats.passed;
-  const failedTestCases: number = playwright.stats.failed;
-  const skippedTestCases: number = playwright.stats.skipped;
+  const totalTestCases: number = pwStats.total;
+  const passedTestCases: number = pwStats.passed;
+  const failedTestCases: number = pwStats.failed;
+  const skippedTestCases: number = pwStats.skipped;
 
-  const automatedRows = extractAutomatedRows(playwright.suites);
-  let flakyTestCases = 0;
-  for (let i = 0; i < automatedRows.length; i++) {
-    if (automatedRows[i].status === 'flaky') flakyTestCases++;
+  const automatedRows = extractAutomatedRows(pwSuites);
+  let flakyTestCases = pwStats.flaky ?? 0;
+  if (flakyTestCases === 0) {
+    for (let i = 0; i < automatedRows.length; i++) {
+      if (automatedRows[i].status === 'flaky') flakyTestCases++;
+    }
   }
 
   const totalAutomatedCases: number = totalTestCases;
@@ -603,7 +608,7 @@ export const generateHTML = (
   const passedPerformanceScenariosValue = k6Stats.passedScenarios;
   const failedPerformanceScenarios = Math.max(0, k6TotalScenarios - passedPerformanceScenariosValue);
 
-  const isAutomatedActive: boolean = playwright.stats.total > 0;
+  const isAutomatedActive: boolean = playwright !== null && pwStats.total > 0;
   const isK6Active: boolean = !!k6 && (
     k6.metrics.p95LatencyMs !== null ||
     k6.metrics.errorRatePercent !== null ||
@@ -615,14 +620,22 @@ export const generateHTML = (
   const isLighthouseActive: boolean = Boolean(
     lighthouse && (lighthouse.runs.length > 0 || lighthouse.warnings.length > 0)
   );
+  const isVitestActive: boolean = Boolean(
+    vitest && (vitest.stats.total > 0 || vitest.warnings.length > 0)
+  );
   const isPerformanceActive: boolean = isK6Active || isLighthouseActive;
 
   const lhTotalRuns = isLighthouseActive && lighthouse ? lighthouse.summary.totalRuns : 0;
   const lhPassedRuns = isLighthouseActive && lighthouse ? lighthouse.summary.passedRuns : 0;
+  const vitestTotal = isVitestActive && vitest ? vitest.stats.total : 0;
+  const vitestPassed = isVitestActive && vitest ? vitest.stats.passed : 0;
+  const vitestFailed = isVitestActive && vitest ? vitest.stats.failed : 0;
+  const vitestFlaky = isVitestActive && vitest ? vitest.stats.flaky : 0;
+  const vitestSkipped = isVitestActive && vitest ? vitest.stats.skipped : 0;
   const totalPerformanceScenarios = k6TotalScenarios + lhTotalRuns;
 
-  const totalExecutionUnits: number = totalAutomatedCases + k6ThresholdsTotal + lhTotalRuns;
-  const passedExecutionUnits: number = passedAutomatedCases + k6ThresholdsPassed + lhPassedRuns;
+  const totalExecutionUnits: number = totalAutomatedCases + k6ThresholdsTotal + lhTotalRuns + vitestTotal;
+  const passedExecutionUnits: number = passedAutomatedCases + k6ThresholdsPassed + lhPassedRuns + vitestPassed;
   const hasNoK6Thresholds: boolean = isK6Active && k6ThresholdsTotal === 0;
   const executionSuccessRate: number = totalExecutionUnits > 0
     ? Math.round((passedExecutionUnits / totalExecutionUnits) * 100)
@@ -645,7 +658,7 @@ export const generateHTML = (
   const healthScoreArcLength: number = Math.round(Math.PI * 80 * 100) / 100;
   const healthScoreStrokeDashoffset: number = Math.round(healthScoreArcLength * (1 - executionSuccessRate / 100) * 100) / 100;
 
-  const coverageTypes: number = Number(isAutomatedActive) + Number(isPerformanceActive);
+  const coverageTypes: number = Number(isAutomatedActive) + Number(isPerformanceActive) + Number(isVitestActive);
   const totalCoverage: number = 4;
   const performanceFailureRate: number = k6TotalScenarios > 0
     ? Math.round((failedPerformanceScenarios / k6TotalScenarios) * 100)
@@ -656,14 +669,14 @@ export const generateHTML = (
   const requestFailureRate: number = totalRequests > 0
     ? Math.round((failedRequests / totalRequests) * 100)
     : 0;
-  const totalExecution: number = totalAutomatedCases + k6TotalScenarios + lhTotalRuns;
-  const playwrightDurationMs: number = playwright.stats.duration;
+  const totalExecution: number = totalAutomatedCases + k6TotalScenarios + lhTotalRuns + vitestTotal;
+  const playwrightDurationMs: number = pwStats.duration;
   const generatedAt: string = new Date().toLocaleString();
 
-  const totalPassed: number = passedAutomatedCases + passedPerformanceScenariosValue;
-  const totalFailed: number = failedTestCases + failedPerformanceScenarios;
-  const totalFlaky: number = flakyTestCases;
-  const totalSkipped: number = skippedTestCases;
+  const totalPassed: number = passedAutomatedCases + passedPerformanceScenariosValue + vitestPassed;
+  const totalFailed: number = failedTestCases + failedPerformanceScenarios + vitestFailed;
+  const totalFlaky: number = flakyTestCases + vitestFlaky;
+  const totalSkipped: number = skippedTestCases + vitestSkipped;
   const overallStatusArray: string = JSON.stringify([
     totalPassed,
     totalFailed,
@@ -671,13 +684,16 @@ export const generateHTML = (
     totalSkipped,
   ]);
 
-  const failures = buildFailures(playwright, k6, lighthouse);
+  const failures = buildFailures(playwright, k6, lighthouse, vitest);
   const totalFailuresCount = failures.length;
   const healthFailuresCtaVisible = totalFailuresCount > 0 ? '' : 'hidden';
 
   const breakdownParts: string[] = [];
   if (totalAutomatedCases > 0) {
     breakdownParts.push(`${passedAutomatedCases}/${totalAutomatedCases} Automated`);
+  }
+  if (vitestTotal > 0) {
+    breakdownParts.push(`${vitestPassed}/${vitestTotal} Unit`);
   }
   if (k6ThresholdsTotal > 0) {
     breakdownParts.push(`${k6ThresholdsPassed}/${k6ThresholdsTotal} k6 Thresholds`);
@@ -693,11 +709,14 @@ export const generateHTML = (
   const runs = Array.isArray(history?.runs) ? history.runs : [];
   if (runs.length >= 2) {
     const prevRun = runs[runs.length - 2];
-    const prevTotal = Number(prevRun?.total) || 0;
-    const prevPassed = Number(prevRun?.passed) || 0;
-    if (prevTotal > 0 && totalAutomatedCases > 0) {
+    const hasGlobalPrev = typeof prevRun?.evaluatedTotal === 'number' && prevRun.evaluatedTotal > 0;
+    const prevTotal = hasGlobalPrev ? prevRun.evaluatedTotal : (Number(prevRun?.total) || 0);
+    const prevPassed = hasGlobalPrev ? (Number(prevRun?.evaluatedPassed) || 0) : (Number(prevRun?.passed) || 0);
+    const currentRate = hasGlobalPrev ? executionSuccessRate : (totalAutomatedCases > 0 ? testCasePassRate : executionSuccessRate);
+    const currentTotal = hasGlobalPrev ? totalExecutionUnits : (totalAutomatedCases > 0 ? totalAutomatedCases : totalExecutionUnits);
+    if (prevTotal > 0 && currentTotal > 0) {
       const prevRate = Math.round((prevPassed / prevTotal) * 100);
-      const delta = testCasePassRate - prevRate;
+      const delta = currentRate - prevRate;
       if (delta > 0) {
         healthDeltaText = `+${delta}% pass rate vs previous run`;
         healthDeltaColor = 'text-emerald-400';
@@ -723,6 +742,14 @@ export const generateHTML = (
         ? 'warning'
         : 'passed';
 
+  const unitCoverageStatus: CoverageStatus = !isVitestActive
+    ? 'inactive'
+    : (vitestFailed > 0 || (vitest?.stats.suitesFailed ?? 0) > 0)
+      ? 'failed'
+      : (vitestFlaky > 0 || (vitest?.warnings.length ?? 0) > 0)
+        ? 'warning'
+        : 'passed';
+
   const performanceCoverageStatus: CoverageStatus = !isPerformanceActive
     ? 'inactive'
     : (failedPerformanceScenarios > 0 || (k6?.thresholds?.failed ?? 0) > 0)
@@ -737,21 +764,22 @@ export const generateHTML = (
   // Convert durations to seconds with 1 decimal place for clear, proportional chart visualization
   const playwrightDurationSec: number = Number((playwrightDurationMs / 1000).toFixed(1));
   const k6DurationSec: number = Number((k6DurationMs / 1000).toFixed(1));
+  const vitestDurationSec: number = Number(((vitest?.stats.duration || 0) / 1000).toFixed(1));
 
   const durationTypes = [
     { label: 'Automated', value: playwrightDurationSec, color: '#45A29E' },
     { label: 'Performance', value: k6DurationSec, color: '#8A4FFF' },
     { label: 'API', value: 0, color: '#7A7580' },
-    { label: 'Unit', value: 0, color: '#3b3742' },
+    { label: 'Unit', value: vitestDurationSec, color: '#B388FF' },
   ].filter(type => type.value > 0);
   const durationLabels: string = JSON.stringify(durationTypes.map(t => t.label));
   const durationData: string = JSON.stringify(durationTypes.map(t => t.value));
   const durationColors: string = JSON.stringify(durationTypes.map(t => t.color));
 
   const playwrightDataArray: string = JSON.stringify([
-    playwright.stats.passed,
-    playwright.stats.failed,
-    playwright.stats.skipped,
+    pwStats.passed,
+    pwStats.failed,
+    pwStats.skipped,
   ]);
 
   // -------------------------------------------------------------
@@ -1013,6 +1041,18 @@ export const generateHTML = (
     );
   }
 
+  const k6ChecksChartItems = (k6?.checks ?? [])
+    .map(c => ({
+      name: c.name,
+      passes: c.passes,
+      fails: c.fails,
+      passRate: c.passRate,
+      failRate: Math.round((100 - c.passRate) * 100) / 100,
+    }))
+    .sort((a, b) => b.failRate - a.failRate || b.fails - a.fails);
+  const k6ChecksChartJson = safe(JSON.stringify(k6ChecksChartItems).replace(/</g, '\\u003c'));
+  const k6ChecksChartVisible = k6ChecksChartItems.length > 0 ? '' : 'hidden';
+
   let k6CustomMetricsTable = '';
   if (k6?.customMetrics && k6.customMetrics.length > 0) {
     const cmRows = k6.customMetrics.map(cm => {
@@ -1104,12 +1144,12 @@ export const generateHTML = (
     flakyTestCases,
     skippedTestCases,
     avgTestDurationDisplay,
-    playwrightDuration: playwright.stats.duration,
+    playwrightDuration: pwStats.duration,
     playwrightDurationMs,
-    playwrightTotal: playwright.stats.total,
-    playwrightPassed: playwright.stats.passed,
-    playwrightFailed: playwright.stats.failed,
-    playwrightSkipped: playwright.stats.skipped,
+    playwrightTotal: pwStats.total,
+    playwrightPassed: pwStats.passed,
+    playwrightFailed: pwStats.failed,
+    playwrightSkipped: pwStats.skipped,
     coverageTypes,
     totalCoverage,
     totalRequests,
@@ -1148,6 +1188,8 @@ export const generateHTML = (
     k6ThresholdsTable: safe(k6ThresholdsTable),
     k6ScenariosTable: safe(k6ScenariosTable),
     k6ChecksTable: safe(k6ChecksTable),
+    k6ChecksChartJson,
+    k6ChecksChartVisible,
     k6CustomMetricsTable: safe(k6CustomMetricsTable),
     k6EndpointsTable: safe(k6EndpointsTable),
     overallStatusArray: safe(overallStatusArray),
@@ -1156,12 +1198,23 @@ export const generateHTML = (
     durationColors: safe(durationColors),
     playwrightDataArray: safe(playwrightDataArray),
     failureRows: safe(generateFailureRows(failures)),
-    automatedTestRows: safe(generateAutomatedTestRows(playwright)),
-    playwrightSuitesJson: safe(JSON.stringify(playwright.suites).replace(/</g, '\\u003c')),
-    coverageChips: safe(generateCoverageChips(automatedCoverageStatus, performanceCoverageStatus)),
+    playwrightSuitesJson: safe(JSON.stringify(pwSuites).replace(/</g, '\\u003c')),
+    coverageChips: safe(generateCoverageChips(automatedCoverageStatus, performanceCoverageStatus, unitCoverageStatus)),
     automatedCasesVisible: isAutomatedActive ? '' : 'hidden',
     performanceRequestsVisible: isK6Active ? '' : 'hidden',
     automatedTabVisible: isAutomatedActive ? '' : 'hidden',
+    unitTabVisible: isVitestActive ? '' : 'hidden',
+    totalUnitCases: String(vitestTotal),
+    unitSection: safe(renderUnitSection(vitest)),
+    executionBreakdown: safe(
+      renderExecutionBreakdown([
+        { label: 'Automated', count: totalAutomatedCases },
+        { label: 'Unit', count: vitestTotal },
+        { label: 'Performance', count: totalPerformanceScenarios },
+      ])
+    ),
+    unitSummarySection: safe(renderUnitSummarySection(vitest)),
+    lighthouseOverviewSubblock: safe(renderLighthouseOverviewSubblock(lighthouse)),
     performanceTabVisible: isPerformanceActive ? '' : 'hidden',
     historyData: safe(JSON.stringify(history).replace(/</g, '\\u003c')),
     k6SubtabHidden: isK6Active ? '' : 'hidden',
