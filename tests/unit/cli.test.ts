@@ -157,7 +157,13 @@ describe('CLI - index.ts', () => {
 
       spyOn(http, 'createServer').mockReturnValue(mockServer as any);
 
-      await serverProg.parseAsync(['node', 'grimoir', 'generate', '-i', FIXTURES_DIR, '-o', outputPath]);
+      const prevCI = process.env.CI;
+      delete process.env.CI;
+      try {
+        await serverProg.parseAsync(['node', 'grimoir', 'generate', '-i', FIXTURES_DIR, '-o', outputPath]);
+      } finally {
+        if (prevCI !== undefined) process.env.CI = prevCI;
+      }
 
       expect(listenArgs).toBeDefined();
       expect(listenArgs?.host).toBe('127.0.0.1');
@@ -187,14 +193,39 @@ describe('CLI - index.ts', () => {
         },
       };
 
-      spyOn(http, 'createServer').mockReturnValue(mockServer as any);
+      const serverSpy = spyOn(http, 'createServer').mockReturnValue(mockServer as any);
 
-      await serverProg.parseAsync(['node', 'grimoir', 'generate', '-i', FIXTURES_DIR, '-o', outputPath, '--host', '0.0.0.0']);
+      const prevCI = process.env.CI;
+      delete process.env.CI;
+      try {
+        await serverProg.parseAsync(['node', 'grimoir', 'generate', '-i', FIXTURES_DIR, '-o', outputPath, '--host', '0.0.0.0']);
+      } finally {
+        if (prevCI !== undefined) process.env.CI = prevCI;
+      }
 
       expect(listenArgs).toBeDefined();
       expect(listenArgs?.host).toBe('0.0.0.0');
       mockServer.close();
       expect(closed).toBe(true);
+      serverSpy.mockRestore();
+    });
+
+    test('generate command should skip preview server when CI=true', async () => {
+      const outputPath = join(tempDir, 'out-ci-skip-serve');
+      if (!existsSync(FIXTURES_DIR)) return;
+
+      const serverProg = createProgram();
+      const createServerSpy = spyOn(http, 'createServer');
+      const prevCI = process.env.CI;
+      process.env.CI = 'true';
+      try {
+        await serverProg.parseAsync(['node', 'grimoir', 'generate', '-i', FIXTURES_DIR, '-o', outputPath]);
+        expect(createServerSpy).not.toHaveBeenCalled();
+      } finally {
+        createServerSpy.mockRestore();
+        if (prevCI === undefined) delete process.env.CI;
+        else process.env.CI = prevCI;
+      }
     });
 
     test('serve command should bind server to default host 127.0.0.1 when --host is omitted', async () => {
