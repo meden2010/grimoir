@@ -49,7 +49,7 @@ export interface PlaywrightTestStep {
 
 export interface PlaywrightTest {
   title: string;
-  status: 'passed' | 'failed' | 'skipped';
+  status: 'passed' | 'failed' | 'flaky' | 'skipped';
   duration: number;
   error?: PlaywrightErrorDetails | string;
   steps?: PlaywrightTestStep[];
@@ -72,17 +72,24 @@ export interface PlaywrightReport {
     total: number;
     passed: number;
     failed: number;
+    flaky?: number;
     skipped: number;
     duration: number;
   };
   suites: PlaywrightSuite[];
 }
 
-export function normalizeStatus(status: string): PlaywrightTest['status'] {
+export function normalizeStatus(status: unknown): PlaywrightTest['status'] {
+  if (typeof status !== 'string') {
+    return 'skipped';
+  }
   if (['passed', 'expected'].includes(status)) {
     return 'passed';
   }
-  if (['failed', 'timedOut', 'interrupted', 'unexpected', 'flaky'].includes(status)) {
+  if (status === 'flaky') {
+    return 'flaky';
+  }
+  if (['failed', 'timedOut', 'interrupted', 'unexpected'].includes(status)) {
     return 'failed';
   }
   return 'skipped';
@@ -92,18 +99,31 @@ export function normalizeStatus(status: string): PlaywrightTest['status'] {
 // Passing an accumulator array (`tests`) as an argument to mutate in-place rather than using `.push(...recursiveCall())`.
 // This prevents O(N^2) memory allocations and reduces garbage collection overhead when parsing deeply nested suites.
 function extractTests(suites: PlaywrightSuite[], tests: PlaywrightTest[] = []): PlaywrightTest[] {
+  if (!Array.isArray(suites)) {
+    return tests;
+  }
+
   for (const suite of suites) {
+    if (!suite || typeof suite !== 'object') continue;
+
     // Legacy direct tests format
-    if (suite.tests) {
-      tests.push(...suite.tests);
+    if (Array.isArray(suite.tests)) {
+      for (const legacyTest of suite.tests) {
+        if (!legacyTest || typeof legacyTest !== 'object') continue;
+        tests.push({
+          ...legacyTest,
+          status: normalizeStatus(legacyTest.status),
+          duration: typeof legacyTest.duration === 'number' && Number.isFinite(legacyTest.duration) && legacyTest.duration >= 0 ? legacyTest.duration : 0,
+        });
+      }
     }
 
     // Playwright JSON reporter format: suite -> specs -> tests -> results
-    if (suite.specs) {
+    if (Array.isArray(suite.specs)) {
       for (const spec of suite.specs) {
-        if (!spec.tests) continue;
+        if (!spec || typeof spec !== 'object' || !Array.isArray(spec.tests)) continue;
         for (const test of spec.tests) {
-          if (!test.results || test.results.length === 0) continue;
+          if (!test || typeof test !== 'object' || !Array.isArray(test.results) || test.results.length === 0) continue;
           
           const results = test.results;
 
@@ -114,8 +134,10 @@ function extractTests(suites: PlaywrightSuite[], tests: PlaywrightTest[] = []): 
           let totalDuration = 0;
 
           for (const result of results) {
+            if (!result || typeof result !== 'object') continue;
             // Duration calculation
-            totalDuration += (result.duration || 0);
+            const d = typeof result.duration === 'number' && Number.isFinite(result.duration) && result.duration >= 0 ? result.duration : 0;
+            totalDuration += d;
 
             // Status resolution
             if (['failed', 'timedOut', 'interrupted'].includes(result.status)) {
@@ -123,9 +145,10 @@ function extractTests(suites: PlaywrightSuite[], tests: PlaywrightTest[] = []): 
             }
 
             // Normalize attachment bodies if they are serialized Buffers
-            if (result.attachments) {
+            if (Array.isArray(result.attachments)) {
               for (const att of result.attachments) {
                 if (
+                  att &&
                   att.body &&
                   typeof att.body === 'object' &&
                   (att.body as any).type === 'Buffer' &&
@@ -138,18 +161,24 @@ function extractTests(suites: PlaywrightSuite[], tests: PlaywrightTest[] = []): 
           }
 
           const lastResult = results[results.length - 1];
-          
-          const overallStatus = hasFailure
-            ? 'failed'
-            : normalizeStatus(lastResult.status);
+          const lastStatus = normalizeStatus(lastResult?.status);
+
+          let overallStatus: PlaywrightTest['status'];
+          if (test.status === 'flaky' || (hasFailure && lastStatus === 'passed')) {
+            overallStatus = 'flaky';
+          } else if (hasFailure) {
+            overallStatus = 'failed';
+          } else {
+            overallStatus = lastStatus;
+          }
 
           tests.push({
-            title: spec.title,
+            title: spec.title || 'Unnamed test',
             status: overallStatus,
             duration: totalDuration,
-            error: lastResult.error || lastResult.errors?.[0],
-            steps: lastResult.steps,
-            attachments: lastResult.attachments || [],
+            error: lastResult?.error || lastResult?.errors?.[0],
+            steps: lastResult?.steps,
+            attachments: lastResult?.attachments || [],
             projectName: test.projectName || '',
             results: results
           });
@@ -158,7 +187,7 @@ function extractTests(suites: PlaywrightSuite[], tests: PlaywrightTest[] = []): 
     }
 
     // Nested suites
-    if (suite.suites) {
+    if (Array.isArray(suite.suites)) {
       extractTests(suite.suites, tests);
     }
   }
@@ -166,14 +195,18 @@ function extractTests(suites: PlaywrightSuite[], tests: PlaywrightTest[] = []): 
   return tests;
 }
 
-export function parsePlaywright(rawJson: Record<string, unknown>): PlaywrightReport {
-  const suites = (rawJson['suites'] as PlaywrightSuite[]) || [];
+export function parsePlaywright(rawJson: unknown): PlaywrightReport {
+  const suites =
+    rawJson && typeof rawJson === 'object' && !Array.isArray(rawJson) && Array.isArray((rawJson as Record<string, unknown>)['suites'])
+      ? ((rawJson as Record<string, unknown>)['suites'] as PlaywrightSuite[])
+      : [];
   const tests = extractTests(suites);
 
   const stats = {
     total: tests.length,
     passed: 0,
     failed: 0,
+    flaky: 0,
     skipped: 0,
     duration: 0,
   };
@@ -185,6 +218,7 @@ export function parsePlaywright(rawJson: Record<string, unknown>): PlaywrightRep
   for (const t of tests) {
     if (t.status === 'passed') stats.passed++;
     else if (t.status === 'failed') stats.failed++;
+    else if (t.status === 'flaky') stats.flaky++;
     else if (t.status === 'skipped') stats.skipped++;
     stats.duration += (t.duration || 0);
   }

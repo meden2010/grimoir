@@ -1,0 +1,19 @@
+{
+  "testResults": [
+    null,
+    {
+      "name": "",
+      "status": "passed",
+      "startTime": 200,
+      "endTime": 100,
+      "assertionResults": [
+        "not-an-object",
+        {
+          "title": "handles negative duration",
+          "status": "flaky",
+          "duration": -50
+        }
+      ]
+    }
+  ]
+}

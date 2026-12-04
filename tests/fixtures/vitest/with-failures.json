@@ -1,0 +1,84 @@
+{
+  "numTotalTestSuites": 3,
+  "numPassedTestSuites": 1,
+  "numFailedTestSuites": 2,
+  "numPendingTestSuites": 0,
+  "numTotalTests": 5,
+  "numPassedTests": 2,
+  "numFailedTests": 1,
+  "numPendingTests": 1,
+  "numTodoTests": 1,
+  "startTime": 1730000001000,
+  "success": false,
+  "testResults": [
+    {
+      "name": "/workspace/src/auth/token.test.ts",
+      "status": "failed",
+      "startTime": 1730000001100,
+      "endTime": 1730000001320,
+      "message": "",
+      "assertionResults": [
+        {
+          "ancestorTitles": ["TokenService"],
+          "fullName": "TokenService verifies valid JWT",
+          "status": "passed",
+          "title": "verifies valid JWT",
+          "duration": 8.4,
+          "failureMessages": []
+        },
+        {
+          "ancestorTitles": ["TokenService"],
+          "fullName": "TokenService rejects expired JWT",
+          "status": "failed",
+          "title": "rejects expired JWT",
+          "duration": 14.2,
+          "location": { "line": 42, "column": 18 },
+          "failureMessages": [
+            "AssertionError: expected true to be false\n    at /workspace/src/auth/token.test.ts:42:18"
+          ]
+        },
+        {
+          "ancestorTitles": ["TokenService"],
+          "fullName": "TokenService refreshes token before expiry",
+          "status": "pending",
+          "title": "refreshes token before expiry",
+          "duration": 0,
+          "failureMessages": []
+        },
+        {
+          "ancestorTitles": ["TokenService"],
+          "fullName": "TokenService revokes refresh token",
+          "status": "todo",
+          "title": "revokes refresh token",
+          "duration": 0,
+          "failureMessages": []
+        }
+      ]
+    },
+    {
+      "name": "/workspace/src/auth/broken-import.test.ts",
+      "status": "failed",
+      "startTime": 1730000001400,
+      "endTime": 1730000001450,
+      "message": "Error: Cannot find module './missing-dependency'\n    at /workspace/src/auth/broken-import.test.ts:1:1",
+      "assertionResults": []
+    },
+    {
+      "name": "/workspace/src/auth/session.test.ts",
+      "status": "passed",
+      "startTime": 1730000001500,
+      "endTime": 1730000001560,
+      "message": "",
+      "assertionResults": [
+        {
+          "ancestorTitles": ["SessionStore"],
+          "fullName": "SessionStore creates session",
+          "status": "passed",
+          "title": "creates session",
+          "duration": 3.1,
+          "failureMessages": []
+        }
+      ]
+    }
+  ]
+}

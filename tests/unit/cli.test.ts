@@ -2,7 +2,7 @@ import { describe, test, expect, beforeEach, afterEach, mock, spyOn } from 'bun:
 import { existsSync, mkdirSync, rmSync, writeFileSync, readFileSync, copyFileSync } from 'fs';
 import { join } from 'path';
 import * as http from 'http';
-import { program, buildReport, createProgram, formatServerUrl } from '../../src/cli/index';
+import { program, buildReport, createProgram, formatServerUrl, createReportRequestHandler } from '../../src/cli/index';
 
 // We need a real file system for these tests since the functions under test
 // utilize Node's fs heavily and interact with actual JSON fixture formats.
@@ -506,6 +506,158 @@ describe('CLI - index.ts', () => {
         worstScore: 96,
         runCount: 1,
       });
+    });
+  });
+
+  describe('buildReport - Vitest integration', () => {
+    const VITEST_FIXTURES_DIR = join(__dirname, '../fixtures/vitest');
+
+    test('should auto-discover vitest-results.json even without playwright-results.json', async () => {
+      const inputDir = join(tempDir, 'vitest-only-in');
+      const outputDir = join(tempDir, 'vitest-only-out');
+      mkdirSync(inputDir, { recursive: true });
+      copyFileSync(join(VITEST_FIXTURES_DIR, 'standard-success.json'), join(inputDir, 'vitest-results.json'));
+
+      const html = await buildReport(inputDir, outputDir, false);
+      expect(html).toContain('math.test.ts');
+      expect(html).toContain('format.test.ts');
+      expect(html).toContain('3/3 Unit');
+
+      const history = JSON.parse(readFileSync(join(outputDir, '.grimoir-history.json'), 'utf-8'));
+      expect(history.runs[0].vitest).toEqual({
+        total: 3,
+        passed: 3,
+        failed: 0,
+        skipped: 0,
+        duration: 225,
+      });
+    });
+
+    test('should support --vitest override and fail fast when path is missing', async () => {
+      const inputDir = join(tempDir, 'vitest-override-in');
+      mkdirSync(inputDir, { recursive: true });
+      const outputDir = join(tempDir, 'vitest-override-out');
+      const vitestFile = join(VITEST_FIXTURES_DIR, 'with-failures.json');
+
+      await createProgram().parseAsync([
+        'node',
+        'grimoir',
+        'generate',
+        '-i',
+        inputDir,
+        '-o',
+        outputDir,
+        '--no-serve',
+        '--vitest',
+        vitestFile,
+      ]);
+
+      const html = readFileSync(join(outputDir, 'index.html'), 'utf-8');
+      expect(html).toContain('token.test.ts');
+      expect(html).toContain('broken-import.test.ts');
+      expect(html).toContain('data-failure-type="Unit"');
+
+      await expect(
+        buildReport(inputDir, outputDir, false, { vitestPath: join(tempDir, 'missing-vitest.json') })
+      ).rejects.toThrow(/not found/i);
+    });
+
+    test('should fail fast when no test results from any engine exist in --input', async () => {
+      const emptyInputDir = join(tempDir, 'completely-empty-in');
+      const outputDir = join(tempDir, 'completely-empty-out');
+      mkdirSync(emptyInputDir, { recursive: true });
+
+      await expect(buildReport(emptyInputDir, outputDir, false)).rejects.toThrow(/No test results found/i);
+    });
+  });
+
+  describe('P0 Hardening - Static Server & Attachment Scoping', () => {
+    test('createReportRequestHandler serves index.html, serves /data/* assets with MIME types, and blocks traversal', () => {
+      const reportDir = join(tempDir, 'serve-hardening');
+      const dataDir = join(reportDir, 'data');
+      mkdirSync(dataDir, { recursive: true });
+      const reportFile = join(reportDir, 'index.html');
+      writeFileSync(reportFile, '<html>ok</html>');
+      writeFileSync(join(dataDir, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+      const handler = createReportRequestHandler(reportFile);
+
+      const invoke = (url: string) => {
+        let status = 0;
+        let headers: Record<string, string> = {};
+        let body: Buffer | string = '';
+        const res = {
+          writeHead: (code: number, hdrs: Record<string, string>) => {
+            status = code;
+            headers = hdrs;
+          },
+          end: (chunk: Buffer | string) => {
+            body = chunk;
+          },
+        } as unknown as http.ServerResponse;
+        handler({ url } as http.IncomingMessage, res);
+        return { status, headers, body };
+      };
+
+      const rootRes = invoke('/');
+      expect(rootRes.status).toBe(200);
+      expect(rootRes.headers['Content-Type']).toContain('text/html');
+      expect(rootRes.headers['X-Content-Type-Options']).toBe('nosniff');
+
+      const imgRes = invoke('/data/shot.png');
+      expect(imgRes.status).toBe(200);
+      expect(imgRes.headers['Content-Type']).toBe('image/png');
+      expect(Buffer.isBuffer(imgRes.body)).toBe(true);
+
+      const traversalRes = invoke('/../package.json');
+      expect([403, 404]).toContain(traversalRes.status);
+
+      const missingRes = invoke('/data/does-not-exist.png');
+      expect(missingRes.status).toBe(404);
+    });
+
+    test('buildReport skips attachments outside allowed workspace/input directories', async () => {
+      const inputDir = join(tempDir, 'att-scope-in');
+      const outputDir = join(tempDir, 'att-scope-out');
+      mkdirSync(inputDir, { recursive: true });
+      writeFileSync(join(inputDir, 'ok.png'), Buffer.from([1, 2, 3]));
+
+      const pwJson = {
+        suites: [
+          {
+            title: 'Attachment Scope Suite',
+            specs: [
+              {
+                title: 'Checks attachment scope',
+                ok: true,
+                tests: [
+                  {
+                    results: [
+                      {
+                        status: 'passed',
+                        duration: 10,
+                        attachments: [
+                          { name: 'inside', contentType: 'image/png', path: 'ok.png' },
+                          { name: 'outside', contentType: 'text/plain', path: '/etc/hosts' },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      writeFileSync(join(inputDir, 'playwright-results.json'), JSON.stringify(pwJson));
+
+      const html = await buildReport(inputDir, outputDir, false);
+      expect(html).toContain('./data/');
+      expect(html).not.toContain('/etc/hosts');
+      expect(existsSync(join(outputDir, 'data'))).toBe(true);
+      const copiedFiles = require('fs').readdirSync(join(outputDir, 'data')) as string[];
+      expect(copiedFiles).toHaveLength(1);
+      expect(copiedFiles[0]).toContain('ok.png');
     });
   });
 });

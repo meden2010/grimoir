@@ -8,8 +8,9 @@ describe('Playwright Parser', () => {
     expect(normalizeStatus('failed')).toBe('failed');
     expect(normalizeStatus('timedOut')).toBe('failed');
     expect(normalizeStatus('interrupted')).toBe('failed');
-    expect(normalizeStatus('flaky')).toBe('failed');
+    expect(normalizeStatus('flaky')).toBe('flaky');
     expect(normalizeStatus('skipped')).toBe('skipped');
+    expect(normalizeStatus(undefined)).toBe('skipped');
   });
 
   test('parsePlaywright should extract suites and calculate stats accurately', () => {
@@ -189,8 +190,9 @@ describe('Playwright Parser', () => {
     // Passed: Legacy Test 1, Retry test passing both times -> 2
     expect(result.stats.passed).toBe(2);
 
-    // Failed: Legacy Test 2, Retry test failing then passing (since one result is failed, overallStatus becomes failed) -> 2
-    expect(result.stats.failed).toBe(2);
+    // Failed: Legacy Test 2 -> 1; Flaky: Retry test failing then passing -> 1
+    expect(result.stats.failed).toBe(1);
+    expect(result.stats.flaky).toBe(1);
 
     // Skipped: Deep Legacy Test -> 1
     expect(result.stats.skipped).toBe(1);
@@ -202,6 +204,13 @@ describe('Playwright Parser', () => {
     // Multiple results 2: 10 + 15 = 25
     // Total duration: 10 + 20 + 5 + 25 + 25 = 85
     expect(result.stats.duration).toBe(85);
+  });
+
+  test('parsePlaywright handles null, array, and malformed inputs defensively without throwing', () => {
+    expect(parsePlaywright(null).stats.total).toBe(0);
+    expect(parsePlaywright(undefined).stats.total).toBe(0);
+    expect(parsePlaywright([]).stats.total).toBe(0);
+    expect(parsePlaywright({ suites: 'not-an-array' }).stats.total).toBe(0);
   });
 
   test('parsePlaywright should normalize serialized Buffer attachments to base64 strings', () => {

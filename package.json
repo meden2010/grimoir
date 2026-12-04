@@ -22,7 +22,8 @@
   },
   "scripts": {
     "prepare": "bun run build",
-    "build": "tsc",
+    "clean:dist": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "bun run clean:dist && tsc",
     "postbuild": "copyfiles -u 1 src/**/*.html src/**/*.css src/**/*.js src/**/*.png src/**/*.ico dist/",
     "dev": "bun src/cli/index.ts",
     "dev:watch": "bun --watch src/cli/index.ts",
@@ -55,10 +56,19 @@
     "url": "https://github.com/meden2010/grimoir/issues"
   },
   "homepage": "https://github.com/meden2010/grimoir#readme",
+  "engines": {
+    "node": ">=18.0.0"
+  },
   "dependencies": {
-    "chalk": "^5.6.2",
-    "commander": "^12.1.0",
-    "jsdom": "^30.0.1"
+    "commander": "^12.1.0"
+  },
+  "peerDependencies": {
+    "@playwright/test": ">=1.30.0"
+  },
+  "peerDependenciesMeta": {
+    "@playwright/test": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@playwright/test": "^1.61.1",
